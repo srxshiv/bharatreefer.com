@@ -43,3 +43,6 @@ next-env.d.ts
 
 # prisma generated client
 /src/generated/prisma
+
+# Other checkouts of this repository (git worktrees)
+/.worktrees/

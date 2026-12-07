@@ -29,7 +29,7 @@ export const SEED_MARKER = "seed-script";
 export const FLEET: Array<[string, number, string, number, number]> = [
   ["HR55AR6518", 9000, "AL 2214", 24, 6],
   ["HR55AR6348", 9000, "AL 2214", 24, 6],
-  ["DL1LAG9516", 3000, "TATA 710", 14, 4],
+  ["DL1LAJ9516", 3000, "TATA 710", 14, 4],
   ["DL1LAH9566", 3000, "Eicher2059/2022", 14, 4],
   ["HR58D0488", 22000, "AL/2024", 32, 12],
   ["HR58D2818", 22000, "AL/2024", 32, 12],
@@ -53,8 +53,8 @@ type TestLoad = {
 
 /** Two trucks with two customers each, and two loads waiting. */
 const TEST_LOADS: TestLoad[] = [
-  { name: "Asha Verma", company: "Verma Fresh Fruits", from: ["Delhi", "Azadpur"], to: ["Rajasthan", "Jaipur"], material: "CHILLED", kg: 2500, quote: 14_000, pickupInDays: 0, notes: "Apples in CFB boxes.", truck: "DL1LAG9516" },
-  { name: "Rohit Mehta", company: "Mehta Ice Creams", from: ["Delhi", "Okhla"], to: ["Rajasthan", "Jaipur"], material: "FROZEN", kg: 400, quote: 4_500, pickupInDays: 0, notes: "Ice cream, 40 cartons.", truck: "DL1LAG9516" },
+  { name: "Asha Verma", company: "Verma Fresh Fruits", from: ["Delhi", "Azadpur"], to: ["Rajasthan", "Jaipur"], material: "CHILLED", kg: 2500, quote: 14_000, pickupInDays: 0, notes: "Apples in CFB boxes.", truck: "DL1LAJ9516" },
+  { name: "Rohit Mehta", company: "Mehta Ice Creams", from: ["Delhi", "Okhla"], to: ["Rajasthan", "Jaipur"], material: "FROZEN", kg: 400, quote: 4_500, pickupInDays: 0, notes: "Ice cream, 40 cartons.", truck: "DL1LAJ9516" },
   { name: "Imran Sheikh", company: "Punjab Frozen Foods", from: ["Punjab", "Ludhiana"], to: ["Delhi", "Azadpur"], material: "FROZEN", kg: 6000, quote: 26_000, pickupInDays: 0, notes: "Frozen peas, 1 kg packs.", truck: "HR55AR6518" },
   { name: "Neha Kapoor", company: "Kapoor Dairy", from: ["Haryana", "Sonipat"], to: ["Delhi", "Azadpur"], material: "CHILLED", kg: 2000, quote: 7_500, pickupInDays: 0, notes: "Paneer and dairy, crates.", truck: "HR55AR6518" },
   { name: "Kavita Iyer", company: "Iyer Poultry", from: ["Delhi", "Narela"], to: ["Maharashtra", "Mumbai"], material: "FROZEN", kg: 14_000, quote: 98_000, pickupInDays: 1, notes: "Frozen chicken, 10 kg cartons." },
