@@ -2,20 +2,22 @@
 
 import { useEffect, useId, useOptimistic, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CircleAlert, CircleCheck, Download, Ellipsis, Phone, X } from "lucide-react";
+import { ArrowRight, Building2, CircleAlert, CircleCheck, Download, Ellipsis, Phone, X } from "lucide-react";
 import { BAND_STYLES } from "@/components/band-styles";
 import type { MaterialId } from "@/config/materials";
+import { WHOLE_TRUCK } from "@/features/fleet/capacity";
 import type { InboxRow } from "@/features/quotes/admin";
 import { bulkMoveQuoteStage } from "@/features/quotes/admin-actions";
-import { QUOTE_STATUSES, STATUS_LABELS, type QuoteStatusId } from "@/features/quotes/status";
+import { QUOTE_STATUSES, STATUS_LABELS, missingForQuoted, type QuoteStatusId } from "@/features/quotes/status";
 import { cn } from "@/lib/cn";
-import { formatIsoDayMonth, formatShortDateTimeInIndia, toIsoDate } from "@/lib/dates";
-import { formatInr, formatKg } from "@/lib/format";
+import { formatShortDateTimeInIndia } from "@/lib/dates";
+import { formatInr } from "@/lib/format";
 import { formatIndianMobile } from "@/lib/phone";
 import { IntentLink } from "../intent-link";
-import { StatusBadge } from "../status-badge";
+import { DedicatedBadge, StatusBadge } from "../status-badge";
 import { card } from "../ui";
 import { describeCreator, describeReferrer } from "./creator";
+import { describeShownDay, listedLoadSize, shownCompany } from "./request-facts";
 import { STAGE_ACCENT } from "./stage-styles";
 
 /** Column widths shared by the header row and every row on wide screens. */
@@ -74,10 +76,11 @@ export function RequestTable({
 
   /**
    * One request from its menu. Quoted means booked, so a request still missing its quote or
-   * pickup date opens instead, ready to quote: its Status and quote box already at Quoted.
+   * a pickup or delivery date opens instead, ready to quote: its Status and quote box already
+   * at Quoted. A dedicated booking needs neither and simply moves.
    */
   function moveOne(row: InboxRow, status: QuoteStatusId) {
-    if (status === "QUOTED" && (row.quotedAmount === null || row.pickupDate === null)) {
+    if (status === "QUOTED" && missingForQuoted(row).length > 0) {
       router.push(`/desk/quotes/${row.id}?quote=1`);
       return;
     }
@@ -181,6 +184,10 @@ export function RequestTable({
           {rows.map((row) => {
             const status = statuses.get(row.id) ?? row.status;
             const checked = selected.has(row.id);
+            const company = shownCompany(row);
+            const loadSize = listedLoadSize(row);
+            // The delivery date, or the pickup date when that is the only one known.
+            const day = describeShownDay(row);
             return (
               <li
                 key={row.id}
@@ -219,12 +226,25 @@ export function RequestTable({
                         <span className="sr-only">entered by </span>
                         {row.createdBy.name.split(" ")[0]}
                       </span>
+                    ) : row.viaPortal ? (
+                      <span title="Sent from the client portal">
+                        {" · "}
+                        <span className="sr-only">sent from the client </span>
+                        portal
+                      </span>
                     ) : null}
                   </p>
                 </div>
                 <div className="col-start-2 row-start-2 min-w-0 lg:col-start-auto lg:row-start-auto">
                   <p className="truncate text-sm font-medium text-ink-950">{row.contactName}</p>
-                  {row.companyName ? <p className="truncate text-xs text-ink-500">{row.companyName}</p> : null}
+                  {company ? (
+                    // A registered client's own company name, marked so it stands apart from one typed on a form.
+                    <p className="flex min-w-0 items-center gap-1 text-xs text-ink-500" title={row.client ? "Registered client" : undefined}>
+                      {row.client ? <Building2 aria-hidden="true" className="size-3 shrink-0 text-ice-600" /> : null}
+                      <span className="truncate">{company}</span>
+                      {row.client ? <span className="sr-only">, a registered client</span> : null}
+                    </p>
+                  ) : null}
                   <p className="font-mono text-xs text-ink-500">{formatIndianMobile(row.phone)}</p>
                 </div>
                 <div className="col-start-2 min-w-0 lg:col-start-auto">
@@ -238,20 +258,25 @@ export function RequestTable({
                   </p>
                 </div>
                 <div className="col-start-2 min-w-0 lg:col-start-auto">
-                  <p className="flex items-center gap-1.5 truncate text-sm text-ink-950">
+                  <p className="flex min-w-0 items-center gap-1.5 text-sm text-ink-950">
                     <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", BAND_STYLES[row.material].fill)} />
-                    {bandLabels[row.material]}, {formatKg(row.quantityKg)}
+                    <span className="truncate">
+                      {bandLabels[row.material]}
+                      {loadSize ? `, ${loadSize}` : ""}
+                    </span>
+                    {row.dedicated ? <DedicatedBadge /> : null}
                   </p>
                   <p className="truncate text-xs text-ink-500">
-                    {row.loadType === "PART_LOAD" ? "Part load" : "Full load"}
-                    {row.pickupDate ? ` · pickup ${formatIsoDayMonth(toIsoDate(row.pickupDate))}` : ""}
+                    {row.dedicated ? WHOLE_TRUCK : row.loadType === "PART_LOAD" ? "Part load" : "Full load"}
+                    {day ? ` · ${day}` : ""}
                   </p>
                 </div>
                 <p className="col-start-2 font-mono text-sm font-semibold text-ink-950 lg:col-start-auto lg:text-right">
                   {row.quotedAmount === null ? (
                     <span className="font-normal text-ink-400">
                       <span aria-hidden="true">—</span>
-                      <span className="sr-only">Not quoted</span>
+                      {/* A dedicated booking is never priced, so it is not "not quoted yet". */}
+                      <span className="sr-only">{row.dedicated ? "No price: dedicated booking" : "Not quoted"}</span>
                     </span>
                   ) : (
                     formatInr(row.quotedAmount)

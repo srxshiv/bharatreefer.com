@@ -120,7 +120,7 @@ function EmptyState({ filters, user }: { filters: InboxFilters; user: User }) {
     <div className="px-5 py-16 text-center">
       <p className="font-medium text-ink-950">No quote requests yet.</p>
       <p className="mt-1 text-sm text-ink-500">
-        Requests sent from the website, or entered with New request, will appear here.
+        Requests sent from the website or the client portal, or entered with New request, will appear here.
       </p>
     </div>
   );
@@ -144,9 +144,10 @@ function activeChips(filters: InboxFilters, bands: Record<MaterialId, Temperatur
     const range = [filters.from && formatIsoDate(filters.from), filters.to && formatIsoDate(filters.to)].filter(Boolean).join(" to ");
     chips.push({ label: `Received ${filters.from && filters.to ? range : filters.from ? `from ${range}` : `until ${range}`}`, clear: { from: "", to: "" } });
   }
+  // Named for the pickup date, the only one there used to be: it matches either date.
   if (filters.pickupFrom || filters.pickupTo) {
     const range = [filters.pickupFrom && formatIsoDate(filters.pickupFrom), filters.pickupTo && formatIsoDate(filters.pickupTo)].filter(Boolean).join(" to ");
-    chips.push({ label: `Pickup ${filters.pickupFrom && filters.pickupTo ? range : filters.pickupFrom ? `from ${range}` : `until ${range}`}`, clear: { pickupFrom: "", pickupTo: "" } });
+    chips.push({ label: `Pickup or delivery ${filters.pickupFrom && filters.pickupTo ? range : filters.pickupFrom ? `from ${range}` : `until ${range}`}`, clear: { pickupFrom: "", pickupTo: "" } });
   }
   if (filters.sort !== "newest") chips.push({ label: SORT_LABELS[filters.sort], clear: { sort: "newest" } });
   return chips;
@@ -189,7 +190,7 @@ function Filters({
             name="q"
             defaultValue={filters.q}
             aria-label="Search requests"
-            placeholder="Search reference, name, phone or city"
+            placeholder="Search reference, name, client, phone or city"
             maxLength={100}
             className={cn(input, "h-10 pl-9")}
           />
@@ -229,12 +230,13 @@ function Filters({
                 ))}
               </select>
             </label>
+            {/* Matches a request whose pickup date or delivery date falls in the range. */}
             <label className="block">
-              <span className={label}>Pickup from</span>
+              <span className={label}>Pickup or delivery from</span>
               <input type="date" name="pickup_from" defaultValue={filters.pickupFrom} className={dateField} />
             </label>
             <label className="block">
-              <span className={label}>Pickup to</span>
+              <span className={label}>Pickup or delivery to</span>
               <input type="date" name="pickup_to" defaultValue={filters.pickupTo} className={dateField} />
             </label>
             <label className="block">
@@ -351,7 +353,7 @@ async function Inbox({ searchParams }: Pick<PageProps<"/desk">, "searchParams">)
 }
 
 async function Board({ filters, user }: { filters: InboxFilters; user: User }) {
-  const [{ columns, counts, values, placedKg, readAt }, { bands }, referrers] = await Promise.all([
+  const [{ columns, counts, values, placedKg, placedTrucks, readAt }, { bands }, referrers] = await Promise.all([
     listBoard(filters),
     getSiteContent(),
     user.role === "ADMIN" ? listReferrers() : null,
@@ -376,6 +378,7 @@ async function Board({ filters, user }: { filters: InboxFilters; user: User }) {
         counts={counts}
         values={values}
         placedKg={placedKg}
+        placedTrucks={placedTrucks}
         bandLabels={bandLabels}
         now={readAt}
         listHref={listHref}

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/cn";
 import { PendingHint } from "./pending-hint";
 
-const SECTIONS = ["/desk/fleet", "/desk/site", "/desk/team", "/desk/account"];
+const SECTIONS = ["/desk/fleet", "/desk/clients", "/desk/site", "/desk/team", "/desk/account"];
 
 const LINKS = [
   {
@@ -15,6 +15,8 @@ const LINKS = [
     match: (path: string) => !SECTIONS.some((section) => path.startsWith(section)),
   },
   { href: "/desk/fleet", label: "Fleet", match: (path: string) => path.startsWith("/desk/fleet") },
+  // The client accounts and their portal access. Staff only meet clients in the request form's picker.
+  { href: "/desk/clients", label: "Clients", adminOnly: true, match: (path: string) => path.startsWith("/desk/clients") },
   { href: "/desk/site", label: "Website", adminOnly: true, match: (path: string) => path.startsWith("/desk/site") },
   { href: "/desk/team", label: "Team", adminOnly: true, match: (path: string) => path.startsWith("/desk/team") },
   { href: "/desk/account", label: "Account", match: (path: string) => path.startsWith("/desk/account") },

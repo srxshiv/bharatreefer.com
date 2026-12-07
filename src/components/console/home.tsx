@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ArrowRight, MessageCircle, Phone } from "lucide-react";
+import { ArrowRight, MessageCircle, Phone, UserRound } from "lucide-react";
 import { AnnouncementBar } from "@/components/site/announcement-bar";
 import { Logo } from "@/components/site/logo";
 import { ThemeToggle } from "@/components/site/theme-toggle";
+import { CLIENT_LOGIN_PATH } from "@/features/clients/cookie";
 import type { PageSection, SectionId } from "@/features/content/sections";
 import type { SiteContent } from "@/features/content/types";
 import { GENERAL_WHATSAPP_MESSAGE } from "@/features/quotes/messages";
@@ -86,9 +87,24 @@ export function Home({ content }: { content: SiteContent }) {
               </a>
             ) : null}
             <ThemeToggle />
-            <a href="#quote" className={cn(primaryButton, "h-10 px-4 text-sm lg:hidden")}>
+            {/* Where registered clients follow their loads. While "Get a quote" shares the row
+                (phones and tablets) it is the person icon alone, drawn close to its neighbours,
+                so that button keeps its room; on a computer it is spelled out. Its colours come
+                from the theme, so it reads on the dark glass over the opening photo and on the
+                light header after it. */}
+            <Link
+              href={CLIENT_LOGIN_PATH}
+              title="Client login"
+              className="-ml-1 inline-flex h-10 w-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-transparent text-sm font-medium text-ink-950 transition-colors hover:bg-frost-100 sm:ml-0 sm:w-10 lg:w-auto lg:border-frost-300 lg:px-3.5 lg:hover:border-ice-500"
+            >
+              <UserRound aria-hidden="true" className="size-4.5 shrink-0 text-ice-600 lg:size-4" />
+              <span className="sr-only lg:not-sr-only">Client login</span>
+            </Link>
+            {/* On phones it gives up its arrow and a little padding: exactly the room the
+                client login icon beside it takes, so the row is no wider than it was. */}
+            <a href="#quote" className={cn(primaryButton, "h-10 px-3 text-sm sm:px-4 lg:hidden")}>
               Get a quote
-              <ArrowRight aria-hidden="true" className="size-4" />
+              <ArrowRight aria-hidden="true" className="hidden size-4 sm:block" />
             </a>
           </div>
         </div>
@@ -135,7 +151,12 @@ export function Home({ content }: { content: SiteContent }) {
           <p>
             {business.name} · {formatAddress(business.address)} · {business.email}
           </p>
-          <p>© {business.name}. All rights reserved.</p>
+          <p>
+            <Link href={CLIENT_LOGIN_PATH} className="font-medium text-ice-200 underline-offset-4 hover:text-white hover:underline">
+              Client login
+            </Link>
+            {" · "}© {business.name}. All rights reserved.
+          </p>
         </div>
       </footer>
     </div>

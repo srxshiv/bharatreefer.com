@@ -3,14 +3,18 @@ import { cacheLife, cacheTag } from "next/cache";
 import type { Prisma, QuoteActivityType } from "@/generated/prisma/client";
 import type { Role } from "@/features/auth/roles";
 import { ADMIN_DATA_TAG, ADMIN_PAGE_CACHE, requireAdmin, requireUser } from "@/features/auth/session";
-import { formatIsoDate, startOfDayInIndia, startOfNextDayInIndia, toIsoDate } from "@/lib/dates";
+import { getClientOption } from "@/features/clients/data";
+import { findActiveClientIdByEmail } from "@/features/clients/recipients";
+import type { ClientOption } from "@/features/clients/types";
+import { formatIsoDate, toIsoDate } from "@/lib/dates";
 import { db } from "@/lib/db";
 import { formatInr } from "@/lib/format";
 import type { TruckPlan } from "@/lib/truck-plan";
 import { createQuoteRequest } from "./data";
 import type { InboxFilters } from "./filters";
-import type { QuoteRequestInput } from "./schema";
-import { QUOTE_STATUSES, STATUS_LABELS, type QuoteStatusId } from "./status";
+import { byEarliestDate, inStatus, matching } from "./matching";
+import { dateOrderError, type AnyQuoteRequestInput } from "./schema";
+import { QUOTE_STATUSES, STATUS_LABELS, missingForQuoted, type QuotedRequirement, type QuoteStatusId } from "./status";
 import { visibleTo } from "./visibility";
 
 // Every function here checks the session first. Pages, actions and the export route
@@ -30,6 +34,8 @@ const inboxSelect = {
   destinationState: true,
   material: true,
   quantityKg: true,
+  loadDescription: true,
+  dedicated: true,
   loadType: true,
   truckPlan: true,
   contactName: true,
@@ -37,10 +43,14 @@ const inboxSelect = {
   phone: true,
   quotedAmount: true,
   pickupDate: true,
+  deliveryDate: true,
+  viaPortal: true,
   createdAt: true,
   createdById: true,
   referrerId: true,
   promoCode: true,
+  clientId: true,
+  client: { select: { companyName: true, disabledAt: true } },
 } satisfies Prisma.QuoteRequestSelect;
 
 const exportSelect = {
@@ -54,12 +64,24 @@ const detailSelect = {
   updatedAt: true,
 } satisfies Prisma.QuoteRequestSelect;
 
-/** The team member who entered a request for a customer. Null on requests from the website. */
+/** The team member who entered a request for a customer. Null on requests from the website or the portal. */
 export type Creator = { name: string; role: Role } | null;
 /** The team member whose promo code the request is credited to: they brought the customer. */
 export type Referrer = { name: string; promoCode: string } | null;
+/**
+ * The registered client a request is filed under (its id is the row's `clientId`). `disabled`:
+ * the client has been switched off, so it is no longer in the client picker. Null when the
+ * request belongs to no client.
+ */
+export type QuoteClient = { companyName: string; disabled: boolean } | null;
 
-type WithPeople<T> = Omit<T, "createdById" | "referrerId"> & { createdBy: Creator; referrer: Referrer };
+type StoredClient = { companyName: string; disabledAt: Date | null } | null;
+
+type WithPeople<T> = Omit<T, "createdById" | "referrerId" | "client"> & {
+  createdBy: Creator;
+  referrer: Referrer;
+  client: QuoteClient;
+};
 
 export type InboxRow = WithPeople<Prisma.QuoteRequestGetPayload<{ select: typeof inboxSelect }>>;
 export type ExportRow = WithPeople<Prisma.QuoteRequestGetPayload<{ select: typeof exportSelect }>>;
@@ -91,8 +113,8 @@ async function loadTeam(): Promise<TeamDirectory> {
   return new Map(members.map(({ id, ...member }) => [id, member]));
 }
 
-function withPeople<T extends { createdById: string | null; referrerId: string | null }>(
-  { createdById, referrerId, ...row }: T,
+function withPeople<T extends { createdById: string | null; referrerId: string | null; client: StoredClient }>(
+  { createdById, referrerId, client, ...row }: T,
   team: TeamDirectory,
 ): WithPeople<T> {
   const creator = createdById ? team.get(createdById) : undefined;
@@ -101,6 +123,7 @@ function withPeople<T extends { createdById: string | null; referrerId: string |
     ...row,
     createdBy: creator ? { name: creator.name, role: creator.role } : null,
     referrer: referrer ? { name: referrer.name, promoCode: referrer.promoCode } : null,
+    client: client ? { companyName: client.companyName, disabled: client.disabledAt !== null } : null,
   };
 }
 
@@ -121,65 +144,50 @@ export async function listReferrers(): Promise<ReferrerOption[]> {
   return members.map(({ disabledAt, ...member }) => ({ ...member, disabled: disabledAt !== null }));
 }
 
-/** Every filter except status, which is applied separately so the tab counts ignore it. */
-function matching(filters: Omit<InboxFilters, "status" | "sort" | "page">): Prisma.QuoteRequestWhereInput {
-  const where: Prisma.QuoteRequestWhereInput = {};
-  if (filters.material !== "ALL") where.material = filters.material;
-  if (filters.loadType !== "ALL") where.loadType = filters.loadType;
-  if (filters.quoted === "YES") where.quotedAmount = { not: null };
-  if (filters.quoted === "NO") where.quotedAmount = null;
-  if (filters.originState) where.originState = filters.originState;
-  if (filters.destinationState) where.destinationState = filters.destinationState;
-  if (filters.referrer === "NONE") where.referrerId = null;
-  else if (filters.referrer) where.referrer = { promoCode: filters.referrer };
-
-  // Received on calendar days in India time.
-  if (filters.from || filters.to) {
-    where.createdAt = {
-      ...(filters.from ? { gte: startOfDayInIndia(filters.from) } : {}),
-      ...(filters.to ? { lt: startOfNextDayInIndia(filters.to) } : {}),
-    };
-  }
-  // Pickup dates are stored as plain dates (midnight UTC).
-  if (filters.pickupFrom || filters.pickupTo) {
-    where.pickupDate = {
-      ...(filters.pickupFrom ? { gte: new Date(`${filters.pickupFrom}T00:00:00Z`) } : {}),
-      ...(filters.pickupTo ? { lte: new Date(`${filters.pickupTo}T00:00:00Z`) } : {}),
-    };
-  }
-
-  if (filters.q) {
-    const contains = { contains: filters.q, mode: "insensitive" } as const;
-    const digits = filters.q.replace(/\D/g, "");
-    where.OR = [
-      { reference: contains },
-      { contactName: contains },
-      { companyName: contains },
-      { email: contains },
-      { originCity: contains },
-      { originState: contains },
-      { destinationCity: contains },
-      { destinationState: contains },
-      // Phone numbers are stored without spaces, so match on the digits alone.
-      ...(digits.length >= 4 ? [{ phone: { contains: digits } }] : []),
-    ];
-  }
-  return where;
+function ordering(sort: Exclude<InboxFilters["sort"], "pickup">): Prisma.QuoteRequestOrderByWithRelationInput[] {
+  return sort === "oldest" ? [{ createdAt: "asc" }] : [{ createdAt: "desc" }];
 }
 
-function inStatus(status: InboxFilters["status"]): Prisma.QuoteRequestWhereInput {
-  return status === "ALL" ? { status: { not: "SPAM" } } : { status };
-}
+/** Most requests the "pickup or delivery date" order sorts; beyond that, the oldest are left out. */
+const DATE_ORDER_LIMIT = 20_000;
 
-function ordering(sort: InboxFilters["sort"]): Prisma.QuoteRequestOrderByWithRelationInput[] {
-  switch (sort) {
-    case "oldest":
-      return [{ createdAt: "asc" }];
-    case "pickup":
-      return [{ pickupDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }];
-    default:
-      return [{ createdAt: "desc" }];
-  }
+type OrderedQuery = {
+  where: Prisma.QuoteRequestWhereInput;
+  orderBy?: Prisma.QuoteRequestOrderByWithRelationInput[];
+  skip?: number;
+  take?: number;
+};
+
+/**
+ * One page of requests in the chosen order; `load` reads the rows with the caller's own
+ * columns. Newest and oldest first are left to the database. The "pickup or delivery date"
+ * order goes by the earlier of two columns, which Prisma cannot sort by, so for it the
+ * matching requests' dates are read on their own (four small columns), put in order here, and
+ * only the wanted page is then read in full, still under the same `where`.
+ */
+async function findInOrder<Row extends { id: string }>(
+  where: Prisma.QuoteRequestWhereInput,
+  sort: InboxFilters["sort"],
+  { skip = 0, take }: { skip?: number; take: number },
+  load: (query: OrderedQuery) => Promise<Row[]>,
+): Promise<Row[]> {
+  if (sort !== "pickup") return load({ where, orderBy: ordering(sort), skip, take });
+
+  const dated = await db().quoteRequest.findMany({
+    where,
+    orderBy: { createdAt: "desc" },
+    take: DATE_ORDER_LIMIT,
+    select: { id: true, pickupDate: true, deliveryDate: true, createdAt: true },
+  });
+  const ids = dated
+    .sort(byEarliestDate)
+    .slice(skip, skip + take)
+    .map((row) => row.id);
+  if (ids.length === 0) return [];
+
+  const position = new Map(ids.map((id, index) => [id, index]));
+  const rows = await load({ where: { AND: [where, { id: { in: ids } }] } });
+  return rows.sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
 }
 
 export async function listQuoteRequests(filters: InboxFilters): Promise<{
@@ -198,13 +206,9 @@ export async function listQuoteRequests(filters: InboxFilters): Promise<{
   const where = { AND: [base, inStatus(filters.status)] };
 
   const [rows, grouped, team] = await Promise.all([
-    db().quoteRequest.findMany({
-      where,
-      orderBy: ordering(filters.sort),
-      skip: (filters.page - 1) * filters.size,
-      take: filters.size,
-      select: inboxSelect,
-    }),
+    findInOrder(where, filters.sort, { skip: (filters.page - 1) * filters.size, take: filters.size }, (query) =>
+      db().quoteRequest.findMany({ ...query, select: inboxSelect }),
+    ),
     db().quoteRequest.groupBy({
       by: ["status"],
       where: base,
@@ -250,8 +254,13 @@ export async function listBoard(filters: InboxFilters): Promise<{
   columns: Record<BoardStage, InboxRow[]>;
   counts: StatusCounts;
   values: StatusValues;
-  /** Kilograms already on trucks, for each confirmed request that has any. */
+  /** Kilograms already on trucks, for each quoted request that has any. */
   placedKg: Record<string, number>;
+  /**
+   * How many trucks each quoted request has been put on (on board or delivered). A dedicated
+   * booking has no weight to compare `placedKg` with: it is on trucks once this is above zero.
+   */
+  placedTrucks: Record<string, number>;
   /** When the board was read, for showing how long ago each request arrived. */
   readAt: number;
 }> {
@@ -266,6 +275,7 @@ export async function listBoard(filters: InboxFilters): Promise<{
       by: ["quoteRequestId"],
       where: { quoteRequest: { status: "QUOTED", ...visibleTo(user) } },
       _sum: { loadKg: true },
+      _count: { _all: true },
     }),
     db().quoteRequest.groupBy({
       by: ["status"],
@@ -274,12 +284,9 @@ export async function listBoard(filters: InboxFilters): Promise<{
       _sum: { quotedAmount: true },
     }),
     ...BOARD_STAGES.map((status) =>
-      db().quoteRequest.findMany({
-        where: { AND: [base, { status }] },
-        orderBy: ordering(filters.sort),
-        take: BOARD_COLUMN_LIMIT,
-        select: inboxSelect,
-      }),
+      findInOrder({ AND: [base, { status }] }, filters.sort, { take: BOARD_COLUMN_LIMIT }, (query) =>
+        db().quoteRequest.findMany({ ...query, select: inboxSelect }),
+      ),
     ),
   ]);
 
@@ -287,6 +294,7 @@ export async function listBoard(filters: InboxFilters): Promise<{
   return {
     readAt: Date.now(),
     placedKg: Object.fromEntries(placed.map((row) => [row.quoteRequestId, row._sum.loadKg ?? 0])),
+    placedTrucks: Object.fromEntries(placed.map((row) => [row.quoteRequestId, row._count._all])),
     columns: Object.fromEntries(
       BOARD_STAGES.map((stage, index) => [stage, columns[index].map((row) => withPeople(row, team))]),
     ) as Record<BoardStage, InboxRow[]>,
@@ -328,38 +336,72 @@ export async function getQuoteRequest(id: string): Promise<QuoteDetail | null> {
  */
 export async function exportQuoteRequests(filters: InboxFilters, ids?: string[]): Promise<ExportRow[]> {
   const user = await requireUser();
+  const where = {
+    AND: [visibleTo(user), ids ? { id: { in: ids } } : { AND: [matching(filters), inStatus(filters.status)] }],
+  };
   const [rows, team] = await Promise.all([
-    db().quoteRequest.findMany({
-      where: {
-        AND: [visibleTo(user), ids ? { id: { in: ids } } : { AND: [matching(filters), inStatus(filters.status)] }],
-      },
-      orderBy: ordering(filters.sort),
-      take: EXPORT_LIMIT,
-      select: exportSelect,
-    }),
+    findInOrder(where, filters.sort, { take: EXPORT_LIMIT }, (query) =>
+      db().quoteRequest.findMany({ ...query, select: exportSelect }),
+    ),
     loadTeam(),
   ]);
   return rows.map((row) => withPeople(row, team));
 }
 
+export type NewCustomerRequest = {
+  /** Whose promo code came with it, already checked with `findReferrer`. */
+  referrer: { id: string; promoCode: string } | null;
+  /** The registered client it is for, as the browser named it. Checked here. */
+  clientId: string | null;
+  /** A dedicated booking: whole trucks for that client, booked at once. Needs `clientId`. */
+  dedicated: boolean;
+};
+
+export type NewCustomerRequestOutcome =
+  /** The client is gone or switched off, or a dedicated booking named none. Nothing was stored. */
+  | { result: "no-client" }
+  | {
+      result: "created";
+      id: string;
+      reference: string;
+      createdBy: { name: string; role: Role };
+      /** The client it was filed under (the one chosen, or the one its email belongs to), as the picker lists it. */
+      client: ClientOption | null;
+    };
+
 /**
  * Enters a request for a customer who called, messaged or walked in. It is stored like one
  * from the website, recorded as created by the signed-in team member and credited to the
- * holder of `referrer`'s promo code (already checked by the caller), if any.
+ * holder of `referrer`'s promo code (already checked by the caller), if any. With a client it
+ * is filed under them; with none chosen, it is still filed under the client whose address its
+ * email is, the same rule the website form follows. A dedicated booking (`input` validated as
+ * one, `plan` null) is only made for a chosen client and starts out booked.
  */
 export async function createQuoteRequestForCustomer(
-  input: QuoteRequestInput,
-  plan: TruckPlan,
-  referrer: { id: string; promoCode: string } | null,
-): Promise<{ id: string; reference: string; createdBy: { name: string; role: Role } }> {
+  input: AnyQuoteRequestInput,
+  plan: TruckPlan | null,
+  { referrer, clientId, dedicated }: NewCustomerRequest,
+): Promise<NewCustomerRequestOutcome> {
   const user = await requireUser();
+  // The id came from the browser: the client has to exist and still be switched on.
+  const chosen = clientId ? await getClientOption(clientId) : null;
+  if ((clientId || dedicated) && !chosen) return { result: "no-client" };
+
+  // Nobody was chosen, but the address may be a client's all the same: the request is theirs.
+  const owner = chosen ? null : await findActiveClientIdByEmail(input.email);
+  const matched = owner ? await getClientOption(owner) : null;
+  const client = chosen ?? matched;
+
   const created = await createQuoteRequest(input, plan, {
     ipHash: null,
     userAgent: null,
     createdById: user.id,
     referrer,
+    clientId: client?.id ?? null,
+    clientMatchedByEmail: matched !== null,
+    dedicated,
   });
-  return { ...created, createdBy: { name: user.name, role: user.role } };
+  return { result: "created", ...created, createdBy: { name: user.name, role: user.role }, client };
 }
 
 /**
@@ -400,33 +442,107 @@ export async function setQuoteReferrer(
   });
 }
 
+export type SetQuoteClientOutcome =
+  | "updated"
+  | "unchanged"
+  | "not-found"
+  /** The client chosen does not exist, or has been switched off. */
+  | "no-client"
+  /** A dedicated booking always belongs to a client: it can be moved to another, never unlinked. */
+  | "dedicated-needs-client";
+
+/**
+ * Files a request under a registered client, moves it to another, or (with null) unlinks it.
+ * The client then sees it in their portal and all their addresses get its emails. Admins
+ * only: it decides who can see the request from outside.
+ */
+export async function setQuoteClient(id: string, clientId: string | null): Promise<SetQuoteClientOutcome> {
+  const admin = await requireAdmin();
+
+  return db().$transaction(async (tx): Promise<SetQuoteClientOutcome> => {
+    const current = await tx.quoteRequest.findUnique({
+      where: { id },
+      select: { clientId: true, dedicated: true, client: { select: { companyName: true } } },
+    });
+    if (!current) return "not-found";
+    if (current.clientId === clientId) return "unchanged";
+    if (clientId === null && current.dedicated) return "dedicated-needs-client";
+
+    const client = clientId
+      ? await tx.client.findFirst({ where: { id: clientId, disabledAt: null }, select: { companyName: true } })
+      : null;
+    if (clientId && !client) return "no-client";
+
+    const from = current.client?.companyName;
+    await tx.quoteRequest.update({
+      where: { id },
+      data: {
+        clientId,
+        activities: {
+          create: {
+            authorId: admin.id,
+            type: "CLIENT_CHANGE",
+            body: client
+              ? from
+                ? `Moved from client ${from} to client ${client.companyName}`
+                : `Filed under client ${client.companyName}`
+              : `No longer filed under ${from ? `client ${from}` : "a client"}`,
+          },
+        },
+      },
+    });
+    return "updated";
+  });
+}
+
 function describePriceChange(from: number | null, to: number | null): string {
   if (to === null) return "Quote removed";
   if (from === null) return `Quote set to ${formatInr(to)}`;
   return `Quote changed from ${formatInr(from)} to ${formatInr(to)}`;
 }
 
+/** "Pickup set for 9 Oct 2026", "Delivery moved from … to …", "Pickup date removed". */
+function describeDateChange(name: "Pickup" | "Delivery", from: string | null, to: string | null): string {
+  if (to === null) return `${name} date removed`;
+  if (from === null) return `${name} set for ${formatIsoDate(to)}`;
+  return `${name} moved from ${formatIsoDate(from)} to ${formatIsoDate(to)}`;
+}
+
+/** A calendar day as the database stores it: midnight UTC. */
+function storedDate(isoDate: string | null): Date | null {
+  return isoDate ? new Date(`${isoDate}T00:00:00Z`) : null;
+}
+
 export type QuoteUpdate = {
   status: QuoteStatusId;
-  /** Whole rupees, or null to clear. Left out, the saved price stays. */
+  /** Whole rupees, or null to clear. Left out, the saved price stays. Ignored for a dedicated booking, which has no price. */
   quotedAmount?: number | null;
   /** "YYYY-MM-DD", or null to clear. Left out, the saved date stays. */
   pickupDate?: string | null;
+  /** "YYYY-MM-DD", or null to clear. Left out, the saved date stays. */
+  deliveryDate?: string | null;
 };
 
 export type QuoteUpdateOutcome =
   | { result: "not-found" }
   | { result: "unchanged" }
-  /** Quoted means booked, so it needs the price and the pickup date first. */
-  | { result: "needs-quote"; missing: Array<"price" | "pickup"> }
-  /** `quoted`: it has just become Quoted, so the customer gets the quote by email. */
-  | { result: "updated"; quoted: boolean };
+  /** Quoted means booked, so it needs the price and a pickup or delivery date first. */
+  | { result: "needs-quote"; missing: QuotedRequirement[] }
+  /** The dates were changed so that delivery falls before pickup. Nothing was saved. */
+  | { result: "dates-out-of-order" }
+  /**
+   * `quoted`: it has just become Quoted, so the customer is emailed: the quote, or for a
+   * `dedicated` booking, which has no price, the booking confirmation.
+   */
+  | { result: "updated"; quoted: boolean; dedicated: boolean };
 
 /**
- * Saves the status, the quoted amount and the pickup date, logging each change in the
- * request's timeline. A request can only be Quoted (booked) with a price and a pickup date. A
- * quoted request that goes back to an earlier stage, or is lost, comes off its trucks; one
- * marked Completed has its loads delivered. A new pickup date sends the truck notice again.
+ * Saves the status, the quoted amount and the pickup and delivery dates, logging each change
+ * in the request's timeline. A request can only be Quoted (booked) with a price and at least
+ * one of the dates; a dedicated booking needs neither and never takes a price. A quoted
+ * request that goes back to an earlier stage, or is lost, comes off its trucks; one marked
+ * Completed has its loads delivered. A changed pickup or delivery date sends the truck notice
+ * again.
  */
 export async function updateQuoteRequest(id: string, update: QuoteUpdate): Promise<QuoteUpdateOutcome> {
   const admin = await requireUser();
@@ -434,18 +550,23 @@ export async function updateQuoteRequest(id: string, update: QuoteUpdate): Promi
   return db().$transaction(async (tx): Promise<QuoteUpdateOutcome> => {
     const current = await tx.quoteRequest.findFirst({
       where: { id, ...visibleTo(admin) },
-      select: { status: true, quotedAmount: true, pickupDate: true },
+      select: { status: true, quotedAmount: true, pickupDate: true, deliveryDate: true, dedicated: true },
     });
     if (!current) return { result: "not-found" };
-    const quotedAmount = update.quotedAmount === undefined ? current.quotedAmount : update.quotedAmount;
+    const { dedicated } = current;
+    const quotedAmount = dedicated || update.quotedAmount === undefined ? current.quotedAmount : update.quotedAmount;
     const savedPickup = current.pickupDate ? toIsoDate(current.pickupDate) : null;
     const pickupDate = update.pickupDate === undefined ? savedPickup : update.pickupDate;
+    const savedDelivery = current.deliveryDate ? toIsoDate(current.deliveryDate) : null;
+    const deliveryDate = update.deliveryDate === undefined ? savedDelivery : update.deliveryDate;
+    const datesChanged = savedPickup !== pickupDate || savedDelivery !== deliveryDate;
 
-    if (update.status === "QUOTED" && (quotedAmount === null || pickupDate === null)) {
-      const missing: Array<"price" | "pickup"> = [];
-      if (quotedAmount === null) missing.push("price");
-      if (pickupDate === null) missing.push("pickup");
-      return { result: "needs-quote", missing };
+    // Only a change of dates is held to the rule, so an old request can still change stage.
+    if (datesChanged && dateOrderError(pickupDate, deliveryDate)) return { result: "dates-out-of-order" };
+
+    if (update.status === "QUOTED") {
+      const missing = missingForQuoted({ dedicated, quotedAmount, pickupDate, deliveryDate });
+      if (missing.length > 0) return { result: "needs-quote", missing };
     }
 
     const changes: Array<{ type: QuoteActivityType; body: string }> = [];
@@ -462,15 +583,10 @@ export async function updateQuoteRequest(id: string, update: QuoteUpdate): Promi
       });
     }
     if (savedPickup !== pickupDate) {
-      changes.push({
-        type: "PICKUP_CHANGE",
-        body:
-          pickupDate === null
-            ? "Pickup date removed"
-            : savedPickup === null
-              ? `Pickup set for ${formatIsoDate(pickupDate)}`
-              : `Pickup moved from ${formatIsoDate(savedPickup)} to ${formatIsoDate(pickupDate)}`,
-      });
+      changes.push({ type: "PICKUP_CHANGE", body: describeDateChange("Pickup", savedPickup, pickupDate) });
+    }
+    if (savedDelivery !== deliveryDate) {
+      changes.push({ type: "DELIVERY_CHANGE", body: describeDateChange("Delivery", savedDelivery, deliveryDate) });
     }
     if (changes.length === 0) return { result: "unchanged" };
 
@@ -500,8 +616,8 @@ export async function updateQuoteRequest(id: string, update: QuoteUpdate): Promi
         changes.push({ type: "ASSIGNMENT", body: count === 1 ? "Truck request withdrawn" : `${count} truck requests withdrawn` });
       }
     }
-    // The customer is told which truck is coming the day before pickup: a new date, a new notice.
-    if (savedPickup !== pickupDate) {
+    // The customer is told which truck is coming by the dates: a new date, a new notice.
+    if (datesChanged) {
       await tx.truckAssignment.updateMany({ where: { quoteRequestId: id, deliveredAt: null }, data: { noticeSentAt: null } });
     }
 
@@ -510,11 +626,12 @@ export async function updateQuoteRequest(id: string, update: QuoteUpdate): Promi
       data: {
         status: update.status,
         quotedAmount,
-        pickupDate: pickupDate ? new Date(`${pickupDate}T00:00:00Z`) : null,
+        pickupDate: storedDate(pickupDate),
+        deliveryDate: storedDate(deliveryDate),
         activities: { create: changes.map((change) => ({ ...change, authorId: admin.id })) },
       },
     });
-    return { result: "updated", quoted: current.status !== "QUOTED" && update.status === "QUOTED" };
+    return { result: "updated", quoted: current.status !== "QUOTED" && update.status === "QUOTED", dedicated };
   });
 }
 

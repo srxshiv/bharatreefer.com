@@ -54,7 +54,8 @@ export const REGIONS: Region[] = [
   {
     name: "Delhi",
     cities: [
-      "Delhi", "New Delhi", "Azadpur", "Bawana", "Dwarka", "Mundka", "Narela", "Okhla", "Rohini",
+      "Delhi", "New Delhi", "Azadpur", "Bawana", "Dwarka", "Lawrence Road", "Mundka", "Narela", "Okhla",
+      "Rohini",
     ],
   },
   {
@@ -72,8 +73,9 @@ export const REGIONS: Region[] = [
   {
     name: "Haryana",
     cities: [
-      "Ambala", "Bahadurgarh", "Faridabad", "Gurugram", "Hisar", "Karnal", "Kundli", "Kurukshetra",
-      "Manesar", "Panchkula", "Panipat", "Rewari", "Rohtak", "Sonipat", "Yamunanagar",
+      "Ambala", "Bahadurgarh", "Faridabad", "Farrukhnagar", "Gurugram", "Hisar", "Karnal", "Kundli",
+      "Kurukshetra", "Manesar", "Panchkula", "Panipat", "Rewari", "Rohtak", "Sonipat", "Tajnagar",
+      "Yamunanagar",
     ],
   },
   {
@@ -191,7 +193,7 @@ export const REGIONS: Region[] = [
   {
     name: "Uttar Pradesh",
     cities: [
-      "Agra", "Aligarh", "Bareilly", "Firozabad", "Ghaziabad", "Gorakhpur", "Greater Noida",
+      "Agra", "Aligarh", "Bareilly", "Dadri", "Firozabad", "Ghaziabad", "Gorakhpur", "Greater Noida",
       "Jhansi", "Kanpur", "Lucknow", "Mathura", "Meerut", "Moradabad", "Muzaffarnagar", "Noida",
       "Prayagraj", "Saharanpur", "Varanasi",
     ],

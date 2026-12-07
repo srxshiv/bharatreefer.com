@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "src/generated/**",
+    // Other checkouts of this repository (git worktrees), with their own builds and lint runs.
+    ".worktrees/**",
   ]),
 ]);
 

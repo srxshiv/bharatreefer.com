@@ -53,13 +53,31 @@ model QuoteRequest {
   destinationCity  String @map("destination_city")
 
   material   Material
-  quantityKg Int       @map("quantity_kg")
+  /// The load's weight. Null only on a dedicated request, which books whole trucks and is
+  /// described in `loadDescription` instead.
+  quantityKg Int?      @map("quantity_kg")
   loadType   LoadType  @map("load_type")
-  /// Vehicle plan suggested at submission time: [{ capacityKg, count }].
+  /// Vehicle plan suggested at submission time: [{ capacityKg, count }]. Empty when dedicated.
   /// Stored as a snapshot because the fleet configuration can change later.
   truckPlan  Json      @map("truck_plan")
-  pickupDate DateTime? @map("pickup_date") @db.Date
+  /// The day the customer wants it loaded, and the day they want it delivered. Either, both
+  /// or neither may be given.
+  pickupDate   DateTime? @map("pickup_date") @db.Date
+  deliveryDate DateTime? @map("delivery_date") @db.Date
   notes      String?
+
+  /// The registered client it belongs to: set when a team member picks one, when it is sent
+  /// from the client portal, or when its email is one of a client's. The client sees it in
+  /// their portal and every one of their addresses gets its emails.
+  clientId        String? @map("client_id")
+  client          Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  /// A dedicated booking: whole trucks for a registered client, entered by the team. It is
+  /// booked (Quoted) from the start, with no weight and no price.
+  dedicated       Boolean @default(false)
+  /// What a dedicated request carries, in words, e.g. "32 ft, 14 pallets of ice cream".
+  loadDescription String? @map("load_description")
+  /// Sent by the client from their portal, rather than the website form or a team member.
+  viaPortal       Boolean @default(false) @map("via_portal")
 
   contactName String  @map("contact_name")
   /// The customer's company or business, when they gave one.
@@ -98,6 +116,7 @@ model QuoteRequest {
   @@index([phone])
   @@index([ipHash, createdAt])
   @@index([referrerId, createdAt(sort: Desc)])
+  @@index([clientId, createdAt(sort: Desc)])
   @@map("quote_requests")
 }
 
@@ -112,6 +131,10 @@ enum QuoteActivityType {
   REFERRER_CHANGE
   /// The pickup date was set or changed.
   PICKUP_CHANGE
+  /// The delivery date was set or changed.
+  DELIVERY_CHANGE
+  /// The request was linked to a registered client, moved to another, or unlinked.
+  CLIENT_CHANGE
 
   @@map("quote_activity_type")
 }
@@ -167,6 +190,7 @@ model AdminUser {
   referredRequests    QuoteRequest[]       @relation("Referrer")
   loadRequestsMade    LoadRequest[]        @relation("LoadRequester")
   loadRequestsDecided LoadRequest[]        @relation("LoadDecider")
+  clientsCreated      Client[]
 
   @@map("admin_users")
 }
@@ -210,6 +234,120 @@ model LoginAttempt {
   @@index([email, createdAt])
   @@index([ipHash, createdAt])
   @@map("login_attempts")
+}
+
+/// How a client account came to exist.
+enum ClientSource {
+  /// Created by the team in the panel.
+  DESK
+  /// Registered by the client on the website.
+  SELF
+
+  @@map("client_source")
+}
+
+/// A customer with an account on the client portal at /client: a company the business carries
+/// loads for. One account, one password, any number of email addresses: each address can sign
+/// in, and every email about the client's requests goes to all of them.
+model Client {
+  id           String       @id @default(cuid())
+  companyName  String       @map("company_name")
+  contactName  String       @map("contact_name")
+  /// E.164, e.g. "+919871094268".
+  phone        String
+  gstin        String?
+  address      String?
+  city         String?
+  state        String?
+  /// The team's own notes about the client. Never shown in the portal.
+  notes        String?
+  /// scrypt hash, see src/lib/password.ts. Null until the client sets a password from the
+  /// link they are emailed; the account cannot sign in before that.
+  passwordHash String?      @map("password_hash")
+  source       ClientSource @default(DESK)
+  /// The team member who created it. Null for clients who registered themselves.
+  createdById  String?      @map("created_by_id")
+  createdBy    AdminUser?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  /// Salted SHA-256 of the IP a self-registration came from, for rate limiting. Never the raw IP.
+  signupIpHash String?      @map("signup_ip_hash")
+  /// Set when the team switches the account off. It is signed out and cannot sign in.
+  disabledAt   DateTime?    @map("disabled_at") @db.Timestamptz(3)
+  /// When the link to set a password was last emailed.
+  invitedAt    DateTime?    @map("invited_at") @db.Timestamptz(3)
+  /// When the client first set a password.
+  activatedAt  DateTime?    @map("activated_at") @db.Timestamptz(3)
+  lastLoginAt  DateTime?    @map("last_login_at") @db.Timestamptz(3)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  emails        ClientEmail[]
+  sessions      ClientSession[]
+  tokens        ClientToken[]
+  quoteRequests QuoteRequest[]
+
+  @@index([companyName])
+  @@index([signupIpHash, createdAt])
+  @@map("clients")
+}
+
+/// An address a client signs in with and is emailed at. Unique across all clients.
+model ClientEmail {
+  id        String   @id @default(cuid())
+  clientId  String   @map("client_id")
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// Always stored lowercase.
+  email     String   @unique
+  /// The address shown first and filled into forms. Exactly one per client.
+  isPrimary Boolean  @default(false) @map("is_primary")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([clientId])
+  @@map("client_emails")
+}
+
+/// A client's sign-in on one browser. Separate from the team's `Session`.
+model ClientSession {
+  id        String   @id @default(cuid())
+  /// SHA-256 of the token held in the browser cookie. The token itself is never stored.
+  tokenHash String   @unique @map("token_hash")
+  clientId  String   @map("client_id")
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// The address that signed in. Removing it from the client ends the session.
+  email     String
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([clientId])
+  @@index([expiresAt])
+  @@map("client_sessions")
+}
+
+/// What an emailed client link is for.
+enum ClientTokenPurpose {
+  /// Sets the first password of a new account. Lasts days.
+  INVITE
+  /// Replaces a forgotten password. Lasts minutes.
+  RESET
+
+  @@map("client_token_purpose")
+}
+
+/// One-time link emailed to a client to set or reset their password. Using one deletes every
+/// link the account has outstanding.
+model ClientToken {
+  id        String             @id @default(cuid())
+  /// SHA-256 of the token in the emailed link. The token itself is never stored.
+  tokenHash String             @unique @map("token_hash")
+  clientId  String             @map("client_id")
+  client    Client             @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// The address the link was sent to; redeeming it signs that address in.
+  email     String
+  purpose   ClientTokenPurpose
+  expiresAt DateTime           @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([clientId, expiresAt])
+  @@map("client_tokens")
 }
 
 /// Everything the business can edit about the public site. A single row with id "default".

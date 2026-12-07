@@ -13,10 +13,14 @@ export const INBOX_PAGE_SIZE: PageSize = PAGE_SIZES[0];
 export const SORT_IDS = ["newest", "oldest", "pickup"] as const;
 export type SortId = (typeof SORT_IDS)[number];
 
+/**
+ * "pickup" keeps its name from when requests had one date. It now sorts by the earlier of the
+ * pickup and delivery dates (see `byEarliestDate`), so links saved with `sort=pickup` still work.
+ */
 export const SORT_LABELS: Record<SortId, string> = {
   newest: "Newest first",
   oldest: "Oldest first",
-  pickup: "Pickup date",
+  pickup: "Pickup or delivery date",
 };
 
 export type InboxFilters = {
@@ -32,7 +36,11 @@ export type InboxFilters = {
   /** Received between these calendar days (India time), "YYYY-MM-DD" or "". */
   from: string;
   to: string;
-  /** Pickup date between these calendar days, "YYYY-MM-DD" or "". */
+  /**
+   * Pickup or delivery date between these calendar days, "YYYY-MM-DD" or "": a request matches
+   * when either date falls in the range. Named for the pickup date, the only one there used to
+   * be; the address keeps `pickup_from` and `pickup_to` so saved links still work.
+   */
   pickupFrom: string;
   pickupTo: string;
   /** Who brought the customer: a team member's promo code, "NONE" for no code, or "" for anyone. Admins only. */

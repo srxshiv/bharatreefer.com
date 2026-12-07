@@ -5,11 +5,12 @@ import { Check, Search, Sparkles, X } from "lucide-react";
 import { BAND_STYLES } from "@/components/band-styles";
 import type { MaterialId } from "@/config/materials";
 import { groupTrucks, truckState } from "@/features/fleet/board-state";
-import { assessPlacement, bestFitId } from "@/features/fleet/capacity";
+import { WHOLE_TRUCK, assessPlacement, assessWholeTruck, bestFitId } from "@/features/fleet/capacity";
 import { formatPlate } from "@/features/fleet/plate";
 import type { FleetBoard, FleetTruck } from "@/features/fleet/types";
 import { cn } from "@/lib/cn";
 import { formatCapacity, formatKg } from "@/lib/format";
+import { lockPageScroll, sheetIconButton } from "../sheet-parts";
 import { NumberPlate } from "./number-plate";
 
 export type PickerRequest = {
@@ -20,6 +21,13 @@ export type PickerRequest = {
   maxKg: number;
   /** A move takes the whole load: no weight field. */
   fixedKg: boolean;
+  /**
+   * A dedicated booking: it takes the whole of whichever truck is chosen, so no weight is asked
+   * and `maxKg` is not used. Trucks are judged by what they already carry instead.
+   */
+  wholeTruck?: boolean;
+  /** Trucks that cannot be chosen, each with why, e.g. "Already on this truck". */
+  taken?: Readonly<Record<string, string>>;
   /** The truck the load is on now, when moving. */
   fromTruckId?: string;
   /** Where to open: under (or above) the button that asked, or as a bottom sheet when null. */
@@ -48,10 +56,24 @@ export function placeNear(anchor: HTMLElement | null): PickerPosition | null {
 }
 
 /**
+ * Where the picker opens when no button on the page asked for it (a request that is not in
+ * the queue, opened from its own page): the middle of the screen. Null on phones, as above.
+ */
+export function placeCentred(): PickerPosition | null {
+  if (window.innerWidth < 640) return null;
+  const width = Math.min(448, window.innerWidth - 16);
+  const height = Math.min(640, window.innerHeight - 16);
+  return { top: Math.max(8, (window.innerHeight - height) / 2), left: (window.innerWidth - width) / 2, maxHeight: height };
+}
+
+/**
  * A searchable list of every truck, grouped by payload, for choosing where a load goes. Each
  * truck shows what it carries (each load in its temperature's colour), what it would carry
  * with this load, and whether that goes over the payload. Any load can go on any truck: the
  * owner always decides, and only trucks on a trip or in maintenance cannot be chosen.
+ *
+ * A dedicated booking (`wholeTruck`) takes all of the truck chosen: there is no weight to
+ * enter, and each truck says whether it is empty or already has loads on board.
  */
 export function TruckPicker({
   request,
@@ -63,6 +85,7 @@ export function TruckPicker({
   request: PickerRequest | null;
   board: Pick<FleetBoard, "trucks">;
   bandLabels: Record<MaterialId, string>;
+  /** `kg` is the weight chosen; for a dedicated booking, the truck's payload. */
   onPick: (truck: FleetTruck, kg: number) => void;
   onClose: () => void;
 }) {
@@ -85,16 +108,27 @@ export function TruckPicker({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || !open) return;
+    // Before showModal(), which hides the page's scrollbar: the lock hands its width back as
+    // padding, so the board does not jump sideways. Shared with the side panels, which the
+    // picker can open over.
+    const release = lockPageScroll();
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      dialog.close();
+      release();
+    };
   }, [open]);
 
+  const whole = request?.wholeTruck === true;
   const kg = request?.fixedKg ? request.maxKg : Number(kgText.replace(/[,\s]/g, ""));
-  const kgValid = request !== null && Number.isInteger(kg) && kg > 0 && kg <= request.maxKg;
+  // A dedicated booking has no weight to check: the truck chosen is its load.
+  const kgValid = request !== null && (whole || (Number.isInteger(kg) && kg > 0 && kg <= request.maxKg));
+  const askKg = !whole && !request?.fixedKg;
   const label = (band: MaterialId) => bandLabels[band];
 
   const states = useMemo(() => new Map(board.trucks.map((truck) => [truck.id, truckState(truck)])), [board.trucks]);
-  const suggested = request && kgValid
+  // No best fit for a whole truck: which size to send is the owner's call.
+  const suggested = request && kgValid && !whole
     ? bestFitId([...states.values()].filter((state) => state.id !== request.fromTruckId), kg)
     : null;
 
@@ -120,8 +154,9 @@ export function TruckPicker({
 
   // Sizes that can take the whole load come first; smaller ones follow under their own
   // heading, so the useful trucks are at the top. Each part stays in order of payload.
-  const roomy = kgValid ? groups.filter((group) => group.capacityKg >= kg) : groups;
-  const small = kgValid ? groups.filter((group) => group.capacityKg < kg) : [];
+  const sized = kgValid && !whole;
+  const roomy = sized ? groups.filter((group) => group.capacityKg >= kg) : groups;
+  const small = sized ? groups.filter((group) => group.capacityKg < kg) : [];
 
   function renderGroup(group: (typeof groups)[number]) {
     if (!request) return null;
@@ -209,20 +244,22 @@ export function TruckPicker({
                 </p>
                 <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500">
                   <span aria-hidden="true" className={cn("size-2 rounded-full", BAND_STYLES[request.material].fill)} />
-                  {label(request.material)} · {request.fixedKg ? formatKg(request.maxKg) : `${formatKg(request.maxKg)} left to place`}
+                  {label(request.material)} ·{" "}
+                  {whole ? WHOLE_TRUCK : request.fixedKg ? formatKg(request.maxKg) : `${formatKg(request.maxKg)} left to place`}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="-mt-1 -mr-1 inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-500 hover:bg-frost-100 hover:text-ink-950"
+                title="Close"
+                className={cn(sheetIconButton, "-mt-1 -mr-1")}
               >
                 <X aria-hidden="true" className="size-4.5" />
                 <span className="sr-only">Close</span>
               </button>
             </div>
 
-            {!request.fixedKg ? (
+            {askKg ? (
               <div className="mt-3 flex items-center gap-2">
                 <label htmlFor={`${id}-kg`} className="text-sm font-medium text-ink-900">
                   Load
@@ -253,8 +290,13 @@ export function TruckPicker({
                 ) : null}
               </div>
             ) : null}
-            {!kgValid && !request.fixedKg ? (
+            {!kgValid && askKg ? (
               <p className="mt-1.5 text-xs text-danger">Enter between 1 and {request.maxKg.toLocaleString("en-IN")} kg.</p>
+            ) : null}
+            {whole ? (
+              <p className="mt-2 text-xs text-ink-500">
+                A dedicated booking takes the whole truck you choose. No weight to enter.
+              </p>
             ) : null}
 
             <div className="relative mt-2">
@@ -331,12 +373,18 @@ function TruckOption({
   suggested: boolean;
   onPick: (truck: FleetTruck, kg: number) => void;
 }) {
+  const whole = request.wholeTruck === true;
   const current = truck.id === request.fromTruckId;
-  const placement = assessPlacement(state, kgValid ? kg : 0);
-  const disabled = current || placement.blocked !== null || !kgValid;
-  const adding = disabled ? 0 : kg;
+  const taken = request.taken?.[truck.id];
+  const placement = whole ? assessWholeTruck(state) : assessPlacement(state, kgValid ? kg : 0);
+  const disabled = current || taken !== undefined || placement.blocked !== null || !kgValid;
+  // A dedicated booking's load is the truck itself.
+  const loadKg = whole ? truck.capacityKg : kg;
+  const adding = disabled ? 0 : loadKg;
   const after = truck.usedKg + adding;
-  const over = after > truck.capacityKg;
+  // A whole truck is never "over": one that already carries something is flagged as shared instead.
+  const over = !whole && after > truck.capacityKg;
+  const shared = whole && !disabled && truck.usedKg > 0;
   // The bar is the payload, see-through where it is empty: the loads on board in their
   // temperatures' colours, then this load in a lighter shade of its own. Anything past the end
   // is over the payload, which the label says in words.
@@ -344,8 +392,11 @@ function TruckOption({
 
   let verdict: { text: string; tone: string; icon?: boolean };
   if (current) verdict = { text: "Current truck", tone: "bg-frost-100 text-ink-600" };
+  else if (taken !== undefined) verdict = { text: taken, tone: "bg-frost-100 text-ink-600" };
   else if (placement.blocked) verdict = { text: placement.blocked, tone: "bg-frost-100 text-ink-600" };
   else if (!kgValid) verdict = { text: "Check the weight", tone: "bg-frost-100 text-ink-600" };
+  else if (shared) verdict = { text: "Other loads on board", tone: "bg-saffron-50 text-saffron-600" };
+  else if (whole) verdict = { text: "Empty", tone: "bg-success-soft text-success", icon: true };
   else if (over) verdict = { text: `${formatKg(after - truck.capacityKg)} over`, tone: "bg-danger-soft text-danger" };
   else verdict = { text: "Fits", tone: "bg-success-soft text-success", icon: true };
 
@@ -354,7 +405,7 @@ function TruckOption({
       type="button"
       data-option
       disabled={disabled}
-      onClick={() => onPick(truck, kg)}
+      onClick={() => onPick(truck, loadKg)}
       className={cn(
         "w-full rounded-lg border px-3 py-2.5 text-left transition-colors",
         disabled
@@ -372,7 +423,10 @@ function TruckOption({
       </span>
       <span
         aria-hidden="true"
-        className={cn("mt-2.5 flex h-2.5 overflow-hidden rounded-full border", over ? "border-danger" : "border-ink-300 dark:border-ink-400")}
+        className={cn(
+          "mt-2.5 flex h-2.5 overflow-hidden rounded-full border",
+          over ? "border-danger" : shared ? "border-saffron-500" : "border-ink-300 dark:border-ink-400",
+        )}
       >
         {truck.loads.map((load) => (
           <span key={load.assignmentId} className={cn("h-full shrink-0", BAND_STYLES[load.material].fill)} style={{ width: share(load.loadKg) }} />
@@ -385,7 +439,18 @@ function TruckOption({
         ) : null}
       </span>
       <span className="mt-1.5 block text-xs text-ink-500">
-        {adding > 0 ? (
+        {whole && adding > 0 ? (
+          shared ? (
+            <>
+              <span className="font-mono font-semibold text-saffron-600">{formatKg(truck.usedKg)}</span> already on it: has other loads on
+              board
+            </>
+          ) : (
+            <>
+              Takes the whole truck, <span className="font-mono font-semibold text-ink-950">{formatKg(truck.capacityKg)}</span> payload
+            </>
+          )
+        ) : adding > 0 ? (
           <>
             <span className={cn("font-mono font-semibold", over ? "text-danger" : "text-ink-950")}>{after.toLocaleString("en-IN")}</span> of{" "}
             {formatKg(truck.capacityKg)} after loading

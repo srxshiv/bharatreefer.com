@@ -21,13 +21,18 @@ import { TruckGraphic } from "./truck-graphic";
 const smallButton =
   "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-frost-300 bg-surface px-3 text-sm font-medium text-ink-900 transition-colors hover:border-ink-400 disabled:opacity-50";
 
+/** The panel's title: the truck's number plate, as it is printed. */
 export function TruckSheetTitle({ truck }: { truck: FleetTruck }) {
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <h2 className="flex">
       <NumberPlate plate={truck.plateNumber} size="lg" />
-      <span className="text-sm text-ink-500">{formatCapacity(truck.capacityKg)} payload</span>
-    </div>
+    </h2>
   );
+}
+
+/** The line under the plate: "9 t payload", and the model when it is on record. */
+export function truckSheetDescription(truck: FleetTruck): string {
+  return `${formatCapacity(truck.capacityKg)} payload${truck.model ? ` · ${truck.model}` : ""}`;
 }
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
@@ -48,6 +53,7 @@ export function TruckSheetBody({
   canManage,
   capacities,
   bandLabels,
+  today,
   onMove,
   onRemove,
   onStatus,
@@ -62,6 +68,8 @@ export function TruckSheetBody({
   /** Payloads the fleet has, offered when editing. */
   capacities: number[];
   bandLabels: Record<MaterialId, string>;
+  /** India date, "YYYY-MM-DD", for flagging loads due today or overdue. */
+  today: string;
   onMove: (load: FleetLoad, anchor: HTMLElement) => void;
   onRemove: (load: FleetLoad) => void;
   onStatus: (status: "AVAILABLE" | "MAINTENANCE") => void;
@@ -77,6 +85,8 @@ export function TruckSheetBody({
   const [deleting, startDelete] = useTransition();
   const over = overKg(truck);
   const percent = Math.round((truck.usedKg / truck.capacityKg) * 100);
+  // A dedicated booking has the whole truck: "0 kg free" would say less than that does.
+  const wholeTruck = truck.loads.some((load) => load.dedicated);
 
   function remove() {
     startDelete(async () => {
@@ -99,7 +109,7 @@ export function TruckSheetBody({
             <span className="font-mono font-semibold text-ink-950">{formatKg(truck.usedKg)}</span> of {formatKg(truck.capacityKg)}
           </p>
           <p className={cn("font-mono text-sm", over > 0 ? "font-semibold text-danger" : "text-ink-500")}>
-            {over > 0 ? `${formatKg(over)} over` : `${percent}% · ${formatKg(truck.capacityKg - truck.usedKg)} free`}
+            {over > 0 ? `${formatKg(over)} over` : wholeTruck ? "Whole truck booked" : `${percent}% · ${formatKg(truck.capacityKg - truck.usedKg)} free`}
           </p>
         </div>
       </section>
@@ -114,7 +124,7 @@ export function TruckSheetBody({
             <span className="font-semibold text-ink-950">In maintenance.</span>
           ) : truck.loads.length > 0 ? (
             <>
-              <span className="font-semibold text-ink-950">Loading.</span> Start the trip when it leaves.
+              <span className="font-semibold text-ink-950">Loading.</span> Start the trip when it leaves: the customers on board are emailed.
             </>
           ) : (
             <span className="font-semibold text-ink-950">Empty and available.</span>
@@ -144,7 +154,7 @@ export function TruckSheetBody({
             {canManage ? "Empty. Choose this truck for a quoted request on the fleet page." : "Empty."}
           </p>
         ) : (
-          <LoadRows loads={truck.loads} bandLabels={bandLabels} canManage={canManage} onMove={onMove} onRemove={onRemove} className="mt-1" />
+          <LoadRows loads={truck.loads} bandLabels={bandLabels} canManage={canManage} today={today} onMove={onMove} onRemove={onRemove} className="mt-1" />
         )}
       </section>
 

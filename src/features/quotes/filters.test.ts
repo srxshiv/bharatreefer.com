@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_INBOX_FILTERS,
+  SORT_IDS,
+  SORT_LABELS,
   hasAdvancedFilters,
   inboxQuery,
   isFiltered,
@@ -104,6 +106,32 @@ describe("filter flags", () => {
     expect(isFiltered({ ...DEFAULT_INBOX_FILTERS, status: "NEW" })).toBe(false);
     expect(isFiltered({ ...DEFAULT_INBOX_FILTERS, q: "jaipur" })).toBe(true);
     expect(isFiltered({ ...DEFAULT_INBOX_FILTERS, originState: "Punjab" })).toBe(true);
+  });
+});
+
+describe("the date filter and sort", () => {
+  it("keep their addresses from when requests had only a pickup date", () => {
+    // Saved links and bookmarks carry these names; the range now covers the delivery date too.
+    const filters = parseInboxFilters({ pickup_from: "2026-12-07", pickup_to: "2026-12-09", sort: "pickup" });
+    expect(filters).toMatchObject({ pickupFrom: "2026-12-07", pickupTo: "2026-12-09", sort: "pickup" });
+    expect(inboxQuery(filters)).toBe("?pickup_from=2026-12-07&pickup_to=2026-12-09&sort=pickup");
+  });
+
+  it("puts a back-to-front range the right way round", () => {
+    expect(parseInboxFilters({ pickup_from: "2026-12-09", pickup_to: "2026-12-07" })).toMatchObject({
+      pickupFrom: "2026-12-07",
+      pickupTo: "2026-12-09",
+    });
+  });
+
+  it("names the sort for both dates it goes by", () => {
+    expect(SORT_LABELS.pickup).toBe("Pickup or delivery date");
+    expect(Object.keys(SORT_LABELS).sort()).toEqual([...SORT_IDS].sort());
+  });
+
+  it("counts as an advanced filter from either end", () => {
+    expect(hasAdvancedFilters({ ...DEFAULT_INBOX_FILTERS, pickupFrom: "2026-12-07" })).toBe(true);
+    expect(isFiltered({ ...DEFAULT_INBOX_FILTERS, pickupTo: "2026-12-09" })).toBe(true);
   });
 });
 

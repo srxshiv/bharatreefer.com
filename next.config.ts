@@ -51,6 +51,10 @@ const nextConfig: NextConfig = {
       { source: "/:path*", headers: securityHeaders },
       // Keep the panel out of search results. Not listed in robots.txt, which would advertise it.
       { source: "/desk/:path*", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] },
+      // The client portal is linked from the site ("Client login"), so crawlers do find it. It
+      // is kept out of search results the same way; blocking it in robots.txt would stop them
+      // from ever seeing this header.
+      { source: "/client/:path*", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] },
     ];
   },
 };

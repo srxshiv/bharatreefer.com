@@ -288,6 +288,215 @@ html:has(dialog[open]:modal) {
 }
 
 /*
+ * Side panels (src/components/admin/sheet.tsx): the panels that open over a page, such as a
+ * request, a truck or a team member. Each is a <dialog data-sheet> opened with showModal(), so
+ * the browser draws it above everything else. The component's classes say what is inside it;
+ * this block says what classes cannot: where the panel sits, how it arrives and leaves, the
+ * dimmed page behind it, and the edges that show under its header and over its footer once
+ * its body has scrolled.
+ *
+ * Phones get a sheet rising from the bottom edge. From 640px up it is a panel floating a
+ * little in from the right edge.
+ *
+ * The dialog's states:
+ *   [open]           on show
+ *   [data-leaving]   still open, but sliding away first (a panel that is a page of its own)
+ *   neither          closed, or just closed and on its way out
+ * The component also sets data-exit where the browser can keep a closed dialog on top while
+ * it slides away (elsewhere a closed panel is simply gone, as it always was), data-scrolled
+ * once the body has scrolled, and data-more while there is more below. 220ms, the time to
+ * leave, is SHEET_EXIT_MS in sheet-parts.ts too: change both.
+ */
+
+/* The page behind keeps still, and keeps its width: the room its scrollbar took is handed
+   back as padding (the panel measures it as it opens), so nothing behind jumps sideways. */
+html[data-sheet-lock] {
+  overflow: hidden;
+  padding-right: var(--sheet-scrollbar-gap, 0px);
+}
+
+dialog[data-sheet] {
+  --sheet-width: 33rem;
+  --sheet-gap: 0.625rem;
+  /* Where the panel waits while closed, and how see-through it is there. A bottom sheet
+     waits its own height below the screen, and a little more to take its shadow with it. */
+  --sheet-away: 0 calc(100% + 4rem);
+  --sheet-away-opacity: 1;
+  --sheet-enter: 400ms;
+  /* The floating panel's shadow, in layers from a hairline to a wide soft one; and the
+     bottom sheet's, which can only fall upwards. */
+  --sheet-shadow:
+    0 0 0 1px rgb(1 24 58 / 0.03), 0 2px 6px -1px rgb(1 24 58 / 0.06), 0 14px 30px -8px rgb(1 24 58 / 0.16),
+    0 36px 80px -16px rgb(1 24 58 / 0.28);
+  --sheet-lift: 0 -2px 6px -1px rgb(1 24 58 / 0.06), 0 -18px 44px -12px rgb(1 24 58 / 0.26);
+  --sheet-edge: rgb(1 24 58 / 0.18);
+
+  /* Fixed in every state: a dialog is only fixed by the browser while it is open. */
+  position: fixed;
+  inset: auto 0 0;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: 92dvh;
+  border-top: 1px solid var(--color-frost-200);
+  border-radius: 1.25rem 1.25rem 0 0;
+  box-shadow: var(--sheet-lift);
+  /* A swipe that runs out of panel does not carry on into the page. */
+  overscroll-behavior: contain;
+
+  translate: var(--sheet-away);
+  opacity: var(--sheet-away-opacity);
+  transition-property: translate, opacity;
+  transition-duration: 220ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+
+[data-theme="dark"] dialog[data-sheet] {
+  --sheet-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.2), 0 2px 6px -1px rgb(0 0 0 / 0.3), 0 14px 30px -8px rgb(0 0 0 / 0.4),
+    0 36px 80px -16px rgb(0 0 0 / 0.55);
+  --sheet-lift: 0 -2px 6px -1px rgb(0 0 0 / 0.3), 0 -18px 44px -12px rgb(0 0 0 / 0.55);
+  --sheet-edge: rgb(0 0 0 / 0.5);
+}
+
+dialog[data-sheet][data-size="sm"] {
+  --sheet-width: 26rem;
+}
+
+dialog[data-sheet][data-size="lg"] {
+  --sheet-width: 58rem;
+}
+
+dialog[data-sheet][data-size="xl"] {
+  --sheet-width: 76rem;
+}
+
+@media (width >= 40rem) {
+  dialog[data-sheet] {
+    /* A short slide and a fade: the panel is already beside where it lands. */
+    --sheet-away: 2.5rem 0;
+    --sheet-away-opacity: 0;
+    --sheet-enter: 300ms;
+
+    /* Clear of the screen's edge, and of a notch when a phone is held sideways. */
+    inset: max(var(--sheet-gap), env(safe-area-inset-top)) max(var(--sheet-gap), env(safe-area-inset-right))
+      max(var(--sheet-gap), env(safe-area-inset-bottom)) auto;
+    width: var(--sheet-width);
+    max-width: calc(100vw - var(--sheet-gap) - max(var(--sheet-gap), env(safe-area-inset-right)));
+    max-height: none;
+    border: 1px solid var(--color-frost-200);
+    border-radius: 1rem;
+    box-shadow: var(--sheet-shadow);
+  }
+}
+
+/* At rest it is not moved at all ("none", not "0 0"): a moved box becomes the frame for
+   anything fixed inside it, such as a menu that opens over the panel. */
+dialog[data-sheet][open]:not([data-leaving]) {
+  translate: none;
+  opacity: 1;
+  transition-duration: var(--sheet-enter);
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Where it arrives from. This has to come after the rule above to win over it. */
+@starting-style {
+  dialog[data-sheet][open]:not([data-leaving]) {
+    translate: var(--sheet-away);
+    opacity: var(--sheet-away-opacity);
+  }
+}
+
+/* Sliding away after it has closed: it stays drawn, and on top, until it has gone. */
+dialog[data-sheet][data-exit] {
+  transition-property: translate, opacity, display, overlay;
+  transition-behavior: allow-discrete;
+}
+
+/* On its way out it takes no more clicks: closed, it no longer stands between the person
+   and the page; sliding away first, a second click must not land on something inside it. */
+dialog[data-sheet]:not([open]),
+dialog[data-sheet]:not([open])::backdrop,
+dialog[data-sheet][data-leaving],
+dialog[data-sheet][data-leaving]::backdrop {
+  pointer-events: none;
+}
+
+/* The page behind: dimmed towards the navy, and on wider screens a little out of focus. */
+dialog[data-sheet]::backdrop {
+  background-color: rgb(1 16 40 / 0.46);
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: 220ms;
+  transition-timing-function: ease-in;
+}
+
+[data-theme="dark"] dialog[data-sheet]::backdrop {
+  background-color: rgb(0 6 18 / 0.62);
+}
+
+@media (width >= 40rem) {
+  dialog[data-sheet]::backdrop {
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
+  }
+}
+
+dialog[data-sheet][open]:not([data-leaving])::backdrop {
+  opacity: 1;
+  transition-duration: 300ms;
+  transition-timing-function: ease-out;
+}
+
+@starting-style {
+  dialog[data-sheet][open]:not([data-leaving])::backdrop {
+    opacity: 0;
+  }
+}
+
+dialog[data-sheet][data-exit]::backdrop {
+  transition-property: opacity, display, overlay;
+  transition-behavior: allow-discrete;
+}
+
+/* The header and the footer get an edge only while something is scrolled under them. */
+dialog[data-sheet] > [data-sheet-header],
+dialog[data-sheet] > [data-sheet-status],
+dialog[data-sheet] > [data-sheet-footer] {
+  transition: box-shadow 200ms ease-out;
+}
+
+dialog[data-sheet][data-scrolled] > [data-sheet-header] {
+  box-shadow:
+    0 1px 0 var(--color-frost-200),
+    0 8px 12px -8px var(--sheet-edge);
+}
+
+/* Over whichever comes first at the bottom: the status line, or the footer when there is none. */
+dialog[data-sheet][data-more] > [data-sheet-status]:not(:empty),
+dialog[data-sheet][data-more] > [data-sheet-status]:empty + [data-sheet-footer] {
+  box-shadow:
+    0 -1px 0 var(--color-frost-200),
+    0 -8px 12px -8px var(--sheet-edge);
+}
+
+dialog[data-sheet] > [data-sheet-body] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-frost-300) transparent;
+}
+
+/* Less motion asked for: the panel and the dimming are simply there, then gone. */
+@media (prefers-reduced-motion: reduce) {
+  dialog[data-sheet],
+  dialog[data-sheet]::backdrop,
+  dialog[data-sheet] > [data-sheet-header],
+  dialog[data-sheet] > [data-sheet-status],
+  dialog[data-sheet] > [data-sheet-footer] {
+    transition: none !important;
+  }
+}
+
+/*
  * The opening scene of the home page (src/components/console/intro.tsx): the truck photo full
  * screen, with the name, the slogan, the promise and the buttons rising in one after another as
  * the page opens (--i is each one's place in that order). Without motion the scene shows whole:

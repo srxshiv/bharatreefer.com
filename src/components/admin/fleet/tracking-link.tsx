@@ -42,8 +42,9 @@ export function LocationButton({ truck, className }: { truck: FleetTruck; classN
 
 /**
  * The truck's live location link in its sheet: open it, and (admins) paste a new one when it
- * runs out, which GPS tracker links do after about two weeks. Customers get it in the email
- * about their truck the day before pickup.
+ * runs out, which GPS tracker links do after about two weeks. Customers get it in the emails
+ * about their truck (which one has their load, and that it is on the road), and while it works
+ * it is what a client's portal offers to track their load.
  */
 export function TrackingLinkSection({
   truck,

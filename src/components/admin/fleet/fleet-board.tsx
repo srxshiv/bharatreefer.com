@@ -21,14 +21,17 @@ import {
 import {
   applyChange,
   askableKg,
+  findOrder,
   groupTrucks,
   remainingKg,
   summarise,
   type BoardChange,
   type CapacityGroup,
 } from "@/features/fleet/board-state";
-import { overKg } from "@/features/fleet/capacity";
+import { WHOLE_TRUCK, overKg } from "@/features/fleet/capacity";
+import { isDueOrOverdue, shownDay } from "@/features/fleet/dates";
 import { formatPlate } from "@/features/fleet/plate";
+import { parseTrackingUrl } from "@/features/fleet/tracking";
 import type { FleetBoard as Board, FleetLoad, FleetLoadRequest, FleetOutcome, FleetTruck, WaitingOrder } from "@/features/fleet/types";
 import { cn } from "@/lib/cn";
 import { formatIsoDate } from "@/lib/dates";
@@ -36,18 +39,19 @@ import { formatCapacity, formatKg } from "@/lib/format";
 import { IntentLink } from "../intent-link";
 import { CHOOSE_TRUCK_EVENT } from "../requests/choose-truck-button";
 import { Sheet } from "../sheet";
+import { DedicatedBadge } from "../status-badge";
 import { card, primaryButton } from "../ui";
 import { LoadRequests } from "./load-requests";
 import { LoadRows } from "./load-rows";
 import { NumberPlate } from "./number-plate";
 import { LocationButton } from "./tracking-link";
-import { TrackingSheetBody, TrackingSheetTitle } from "./tracking-sheet";
+import { TrackingSheetBody, TrackingSheetTruck, trackingSheetTitle } from "./tracking-sheet";
 import { TripButton, tripSince } from "./trip-button";
 import { truckDetails } from "./truck-details";
 import { TruckForm } from "./truck-form";
 import { TruckGraphic } from "./truck-graphic";
-import { TruckPicker, placeNear, type PickerRequest } from "./truck-picker";
-import { TruckSheetBody, TruckSheetTitle } from "./truck-sheet";
+import { TruckPicker, placeCentred, placeNear, type PickerRequest } from "./truck-picker";
+import { TruckSheetBody, TruckSheetTitle, truckSheetDescription } from "./truck-sheet";
 
 type Toast = { id: number; outcome: FleetOutcome };
 type SheetState =
@@ -100,10 +104,12 @@ export function FleetBoard({
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Coming from a request's page: open the picker for it once, under its queue card.
+  // Coming from a request's page: open the picker for it once, under its queue card. A
+  // dedicated booking that already has a truck is not in the queue any more, but can still be
+  // given another ("Add another truck"): its picker opens in the middle of the screen.
   useEffect(() => {
     if (!initialOrderId || openedFor.current === initialOrderId) return;
-    const order = view.waiting.find((item) => item.id === initialOrderId);
+    const order = findOrder(view, initialOrderId);
     if (!order) return;
     openedFor.current = initialOrderId;
     const anchor = document.querySelector<HTMLElement>(`[data-order="${CSS.escape(order.id)}"] [data-choose]`);
@@ -114,7 +120,7 @@ export function FleetBoard({
   // "Choose truck" in a request's side panel, opened over this board, lands here.
   useEffect(() => {
     function onChoose(event: Event) {
-      const order = view.waiting.find((item) => item.id === (event as CustomEvent<string>).detail);
+      const order = findOrder(view, (event as CustomEvent<string>).detail);
       if (!order) return;
       const anchor = document.querySelector<HTMLElement>(`[data-order="${CSS.escape(order.id)}"] [data-choose]`);
       anchor?.scrollIntoView({ block: "nearest" });
@@ -151,6 +157,28 @@ export function FleetBoard({
     });
   }
 
+  /**
+   * Trucks a dedicated booking cannot be given: the ones it is already on (it takes a truck
+   * once), and for staff the ones they have already asked for.
+   */
+  function takenTrucks(quoteId: string, asking: boolean): Record<string, string> {
+    const taken: Record<string, string> = {};
+    if (asking) {
+      for (const ask of view.loadRequests) {
+        if (ask.status === "PENDING" && ask.quoteId === quoteId) taken[ask.truckId] = "Already asked for";
+      }
+    }
+    for (const truck of view.trucks) {
+      if (truck.loads.some((load) => load.quoteId === quoteId)) taken[truck.id] = "Already on this truck";
+    }
+    return taken;
+  }
+
+  /** Under the button that asked, or in the middle of the screen when nothing on the page did. */
+  function near(anchor: HTMLElement | null) {
+    return anchor ? placeNear(anchor) : placeCentred();
+  }
+
   function openAssign(order: WaitingOrder, anchor: HTMLElement | null) {
     setToast(null);
     setPicker({
@@ -160,7 +188,9 @@ export function FleetBoard({
         material: order.material,
         maxKg: remainingKg(order),
         fixedKg: false,
-        position: placeNear(anchor),
+        // A dedicated booking has no weight: it takes the whole of the truck chosen.
+        ...(order.dedicated ? { wholeTruck: true, taken: takenTrucks(order.id, false) } : {}),
+        position: near(anchor),
       },
     });
   }
@@ -169,7 +199,7 @@ export function FleetBoard({
   function openRequest(order: WaitingOrder, anchor: HTMLElement | null) {
     setToast(null);
     const askable = askableKg(order);
-    if (askable <= 0) {
+    if (!order.dedicated && askable <= 0) {
       notify({ ok: false, error: `All of ${order.reference} is already waiting for approval.` });
       return;
     }
@@ -180,7 +210,8 @@ export function FleetBoard({
         material: order.material,
         maxKg: askable,
         fixedKg: false,
-        position: placeNear(anchor),
+        ...(order.dedicated ? { wholeTruck: true, taken: takenTrucks(order.id, true) } : {}),
+        position: near(anchor),
       },
     });
   }
@@ -200,6 +231,8 @@ export function FleetBoard({
         maxKg: load.loadKg,
         fixedKg: true,
         fromTruckId: truck.id,
+        // A dedicated booking fills whichever truck it moves to, and cannot have one twice.
+        ...(load.dedicated ? { wholeTruck: true, taken: takenTrucks(load.quoteId, false) } : {}),
         position: placeNear(anchor),
       },
     });
@@ -207,12 +240,14 @@ export function FleetBoard({
 
   function pick(truck: FleetTruck, kg: number) {
     if (!picker) return;
-    const { target } = picker;
+    const { target, request } = picker;
     setPicker(null);
+    // No weight is sent for a dedicated booking: the server reads the truck's payload itself.
+    const sent = request.wholeTruck ? null : kg;
     if (target.kind === "assign") {
-      run({ kind: "assign", quoteId: target.orderId, truckId: truck.id, kg }, () => assignLoadAction(target.orderId, truck.id, kg));
+      run({ kind: "assign", quoteId: target.orderId, truckId: truck.id, kg }, () => assignLoadAction(target.orderId, truck.id, sent));
     } else if (target.kind === "request") {
-      run({ kind: "request", quoteId: target.orderId, truckId: truck.id, kg }, () => requestLoadAction(target.orderId, truck.id, kg));
+      run({ kind: "request", quoteId: target.orderId, truckId: truck.id, kg }, () => requestLoadAction(target.orderId, truck.id, sent));
     } else {
       run({ kind: "move", assignmentId: target.assignmentId, truckId: truck.id }, () => moveLoadAction(target.assignmentId, truck.id));
     }
@@ -238,6 +273,11 @@ export function FleetBoard({
       notify({ ok: false, error: truck.status === "ON_TRIP" ? "That truck is on a trip." : "That truck is in maintenance." });
       return;
     }
+    if (order.dedicated) {
+      // Dropping a dedicated booking gives it the whole truck.
+      run({ kind: "assign", quoteId: order.id, truckId: truck.id, kg: truck.capacityKg }, () => assignLoadAction(order.id, truck.id, null));
+      return;
+    }
     const kg = remainingKg(order);
     run({ kind: "assign", quoteId: order.id, truckId: truck.id, kg }, () => assignLoadAction(order.id, truck.id, kg));
   }
@@ -255,6 +295,18 @@ export function FleetBoard({
   };
 
   const loadedPercent = summary.capacityKg > 0 ? Math.round((summary.usedKg / summary.capacityKg) * 100) : 0;
+  // What the queue still needs: weight to place, and whole trucks for the dedicated bookings.
+  const waitingLine = [
+    summary.waitingKg > 0 ? `${formatCapacity(summary.waitingKg)} to place` : null,
+    summary.waitingWhole > 0 ? `${summary.waitingWhole} dedicated ${summary.waitingWhole === 1 ? "booking" : "bookings"}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // Trucks staff have asked for, by request: a dedicated booking's asks hold no weight to show.
+  const pendingAsks = new Map<string, number>();
+  for (const ask of view.loadRequests) {
+    if (ask.status === "PENDING") pendingAsks.set(ask.quoteId, (pendingAsks.get(ask.quoteId) ?? 0) + 1);
+  }
   const usedByBand = MATERIAL_IDS.map((material) => ({
     material,
     kg: view.trucks.reduce(
@@ -270,7 +322,7 @@ export function FleetBoard({
           <h1 className="text-2xl font-bold tracking-tight text-ink-950">Fleet</h1>
           <p className="mt-1 text-sm text-ink-500">
             {canManage
-              ? "Choose a truck for each quoted request. Start the trip when it leaves; ending it delivers everything on board."
+              ? "Choose a truck for each quoted request. Start the trip when it leaves, and its customers are emailed; ending it delivers everything on board."
               : "Every truck and how full it is. You see your own customers' loads in full; ask for a truck for your quoted requests and an admin approves it."}
           </p>
         </div>
@@ -309,7 +361,7 @@ export function FleetBoard({
           <p className="caption text-ink-500">Waiting for a truck</p>
           <p className="mt-1 font-mono text-3xl font-semibold text-ink-950">{summary.waitingOrders}</p>
           <p className="mt-2 text-xs text-ink-500">
-            {summary.waitingOrders > 0 ? `${formatCapacity(summary.waitingKg)} to place` : "Every quoted load is placed"}
+            {summary.waitingOrders > 0 ? waitingLine : "Every quoted load is placed"}
           </p>
         </div>
         <div className={cn(card, "p-4")}>
@@ -337,6 +389,7 @@ export function FleetBoard({
           bandLabels={bandLabels}
           today={view.today}
           canManage={canManage}
+          pendingAsks={pendingAsks}
           onChoose={openFor}
           onDragChange={setDragging}
           header={
@@ -391,6 +444,7 @@ export function FleetBoard({
                 group={group}
                 largest={largest}
                 bandLabels={bandLabels}
+                today={view.today}
                 dragging={dragging}
                 onAdd={canManage ? () => openSheet({ kind: "add", capacityKg: group.capacityKg }) : null}
                 canManage={canManage}
@@ -410,7 +464,8 @@ export function FleetBoard({
       <Sheet
         open={sheet?.kind === "add"}
         onClose={() => setSheet(null)}
-        title={<h2 className="text-lg font-semibold text-ink-950">Add a truck</h2>}
+        eyebrow="Fleet"
+        title="Add a truck"
       >
         {sheet?.kind === "add" ? (
           <TruckForm
@@ -429,7 +484,9 @@ export function FleetBoard({
       <Sheet
         open={Boolean(sheetTruck)}
         onClose={() => setSheet(null)}
+        eyebrow="Truck"
         title={sheetTruck ? <TruckSheetTitle truck={sheetTruck} /> : null}
+        description={sheetTruck ? truckSheetDescription(sheetTruck) : null}
         status={toast && sheetTruck && !picker ? <ToastMessage key={toast.id} outcome={toast.outcome} /> : null}
       >
         {sheetTruck ? (
@@ -438,6 +495,7 @@ export function FleetBoard({
             canManage={canManage}
             capacities={capacities}
             bandLabels={bandLabels}
+            today={view.today}
             onMove={(load, anchor) => openMove(sheetTruck, load, anchor)}
             onRemove={remove}
             onStatus={(status) =>
@@ -455,7 +513,8 @@ export function FleetBoard({
       <Sheet
         open={Boolean(trackingTruck)}
         onClose={closeTracking}
-        title={trackingTruck && sheet?.kind === "tracking" ? <TrackingSheetTitle truck={trackingTruck} starting={sheet.starting} /> : null}
+        title={trackingTruck && sheet?.kind === "tracking" ? trackingSheetTitle(trackingTruck, sheet.starting) : ""}
+        description={trackingTruck && sheet?.kind === "tracking" ? <TrackingSheetTruck truck={trackingTruck} /> : null}
       >
         {trackingTruck && sheet?.kind === "tracking" ? (
           <TrackingSheetBody
@@ -463,13 +522,14 @@ export function FleetBoard({
             truck={trackingTruck}
             starting={sheet.starting}
             businessName={businessName}
-            onStartTrip={() => {
-              // Called inside the sheet's transition, so the board shows the trip at once.
-              addChange({ kind: "start-trip", truckId: trackingTruck.id });
-              return startTripAction(trackingTruck.id);
+            onStartTrip={(trackingUrl) => {
+              // Called inside the sheet's transition, so the board shows the trip at once, with
+              // the link the sheet saves along with it (an emptied box removes the saved one).
+              const link = trackingUrl === undefined ? undefined : trackingUrl === "" ? null : (parseTrackingUrl(trackingUrl) ?? undefined);
+              addChange({ kind: "start-trip", truckId: trackingTruck.id, ...(link === undefined ? {} : { trackingUrl: link }) });
+              return startTripAction(trackingTruck.id, trackingUrl);
             }}
             onDone={closeTracking}
-            notify={notify}
           />
         ) : null}
       </Sheet>
@@ -512,6 +572,7 @@ function Group({
   group,
   largest,
   bandLabels,
+  today,
   dragging,
   onAdd,
   canManage,
@@ -520,6 +581,7 @@ function Group({
   group: CapacityGroup;
   largest: number;
   bandLabels: Record<MaterialId, string>;
+  today: string;
   dragging: boolean;
   /** Adds a truck of this size; null for staff, who cannot. */
   onAdd: (() => void) | null;
@@ -562,6 +624,7 @@ function Group({
             truck={truck}
             scale={truck.capacityKg / largest}
             bandLabels={bandLabels}
+            today={today}
             dragging={dragging}
             canManage={canManage}
             actions={actions}
@@ -576,6 +639,7 @@ function TruckCard({
   truck,
   scale,
   bandLabels,
+  today,
   dragging,
   canManage,
   actions,
@@ -583,6 +647,7 @@ function TruckCard({
   truck: FleetTruck;
   scale: number;
   bandLabels: Record<MaterialId, string>;
+  today: string;
   dragging: boolean;
   canManage: boolean;
   actions: TruckActions;
@@ -591,6 +656,8 @@ function TruckCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const overweight = overKg(truck);
   const free = Math.max(0, truck.capacityKg - truck.usedKg);
+  // A dedicated booking has the whole truck: "0 kg free" would say less than that does.
+  const wholeTruck = truck.loads.some((load) => load.dedicated);
   // Only admins drop requests onto trucks.
   const canTake = canManage && truck.status === "AVAILABLE";
   const details = truckDetails(truck);
@@ -670,7 +737,9 @@ function TruckCard({
             {formatKg(overweight)} over
           </span>
         ) : (
-          <span className="font-mono text-ink-500">{truck.status === "MAINTENANCE" ? "—" : `${formatKg(free)} free`}</span>
+          <span className={cn("text-ink-500", !wholeTruck && "font-mono")}>
+            {truck.status === "MAINTENANCE" ? "—" : wholeTruck ? `${WHOLE_TRUCK} booked` : `${formatKg(free)} free`}
+          </span>
         )}
       </div>
 
@@ -679,6 +748,7 @@ function TruckCard({
           loads={truck.loads}
           bandLabels={bandLabels}
           canManage={canManage}
+          today={today}
           onMove={(load, anchor) => actions.onMove(truck, load, anchor)}
           onRemove={actions.onRemove}
           className="mt-2 border-t border-frost-200"
@@ -768,6 +838,7 @@ function Queue({
   bandLabels,
   today,
   canManage,
+  pendingAsks,
   onChoose,
   onDragChange,
   header,
@@ -777,6 +848,8 @@ function Queue({
   bandLabels: Record<MaterialId, string>;
   today: string;
   canManage: boolean;
+  /** How many trucks staff have asked for and are waiting on, by request. */
+  pendingAsks: ReadonlyMap<string, number>;
   onChoose: (order: WaitingOrder, anchor: HTMLElement) => void;
   onDragChange: (dragging: boolean) => void;
   /** Shown above the queue: the truck requests. */
@@ -820,7 +893,11 @@ function Queue({
             {orders.map((order) => {
               const remaining = remainingKg(order);
               const askable = askableKg(order);
-              const soon = order.pickupDate !== null && order.pickupDate <= today;
+              // A dedicated booking can always ask for another truck; a weighed one until its weight is spoken for.
+              const canAsk = order.dedicated || askable > 0;
+              const asks = pendingAsks.get(order.id) ?? 0;
+              const day = shownDay(order);
+              const soon = isDueOrOverdue(order, today);
               return (
                 <li
                   key={order.id}
@@ -853,36 +930,58 @@ function Queue({
                       {order.destinationCity}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-ink-500">
-                      {order.contactName}
-                      {order.pickupDate ? (
-                        <span className={cn(soon && "font-semibold text-saffron-600")}> · pickup {formatIsoDate(order.pickupDate)}</span>
+                      {order.companyName ?? order.contactName}
+                      {day ? (
+                        <span className={cn(soon && "font-semibold text-saffron-600")}>
+                          {" "}
+                          · {day.kind} {formatIsoDate(day.date)}
+                        </span>
                       ) : null}
                     </p>
-                    <div className="mt-3 flex items-baseline justify-between">
-                      <span className="font-mono text-base font-semibold text-ink-950">{formatKg(remaining)}</span>
-                      <span className="text-xs text-ink-500">
-                        {order.assignedKg > 0 ? `${formatKg(order.assignedKg)} of ${formatKg(order.quantityKg)} placed` : "to place"}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-frost-100" aria-hidden="true">
-                      <div
-                        className={cn("h-full w-(--w) rounded-full transition-[width] duration-500", BAND_STYLES[order.material].fill)}
-                        style={{ "--w": `${(order.assignedKg / order.quantityKg) * 100}%` } as CSSProperties}
-                      />
-                    </div>
-                    {order.requestedKg > 0 ? (
-                      <p className="mt-2 text-xs font-medium text-saffron-600">{formatKg(order.requestedKg)} asked for, waiting for approval</p>
-                    ) : null}
+                    {order.dedicated ? (
+                      <>
+                        <div className="mt-3 flex items-center justify-between gap-2">
+                          <span className="text-base font-semibold text-ink-950">{WHOLE_TRUCK}</span>
+                          <DedicatedBadge />
+                        </div>
+                        {order.loadDescription ? <p className="mt-1 line-clamp-2 text-xs text-ink-700">{order.loadDescription}</p> : null}
+                        {asks > 0 ? (
+                          <p className="mt-2 text-xs font-medium text-saffron-600">
+                            {asks === 1 ? "1 truck" : `${asks} trucks`} asked for, waiting for approval
+                          </p>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <div className="mt-3 flex items-baseline justify-between">
+                          <span className="font-mono text-base font-semibold text-ink-950">{formatKg(remaining)}</span>
+                          <span className="text-xs text-ink-500">
+                            {order.assignedKg > 0 && order.quantityKg !== null
+                              ? `${formatKg(order.assignedKg)} of ${formatKg(order.quantityKg)} placed`
+                              : "to place"}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-frost-100" aria-hidden="true">
+                          <div
+                            className={cn("h-full w-(--w) rounded-full transition-[width] duration-500", BAND_STYLES[order.material].fill)}
+                            style={{ "--w": `${order.quantityKg ? (order.assignedKg / order.quantityKg) * 100 : 0}%` } as CSSProperties}
+                          />
+                        </div>
+                        {order.requestedKg > 0 ? (
+                          <p className="mt-2 text-xs font-medium text-saffron-600">{formatKg(order.requestedKg)} asked for, waiting for approval</p>
+                        ) : null}
+                      </>
+                    )}
                   </IntentLink>
                   <button
                     type="button"
                     data-choose
-                    disabled={!canManage && askable <= 0}
+                    disabled={!canManage && !canAsk}
                     onClick={(event) => onChoose(order, event.currentTarget)}
                     className="flex h-11 w-full items-center justify-center gap-1.5 border-t border-frost-200 text-sm font-semibold text-ice-700 transition-colors hover:bg-ice-50 disabled:pointer-events-none disabled:text-ink-400"
                   >
                     <Truck aria-hidden="true" className="size-4" />
-                    {canManage ? "Choose truck" : askable > 0 ? "Request truck" : "Waiting for approval"}
+                    {canManage ? "Choose truck" : canAsk ? (order.dedicated && asks > 0 ? "Request another truck" : "Request truck") : "Waiting for approval"}
                   </button>
                 </li>
               );

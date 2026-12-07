@@ -1,6 +1,11 @@
+import { formatKg } from "@/lib/format";
+
 // How a load would sit on a truck. Pure, so the board, the truck picker and the tests share it.
 // Any load can go on any truck: trucks have no temperature of their own, and loads of
 // different temperatures can share one. Only weight and the truck's status matter.
+//
+// A dedicated booking has no weight: it takes the whole truck, so on a truck it counts as that
+// truck's full payload.
 
 export type TruckState = {
   id: string;
@@ -35,6 +40,27 @@ export function assessPlacement(truck: TruckState, kg: number): Placement {
   if (truck.status === "MAINTENANCE") blocked = "In maintenance";
 
   return { blocked, afterKg, overKg: Math.max(0, afterKg - truck.capacityKg) };
+}
+
+/** What a dedicated booking's load is called wherever a weight would be shown. */
+export const WHOLE_TRUCK = "Whole truck";
+
+/** How much of a request is on a truck, in words: "2,500 kg", or "Whole truck" for a dedicated booking. */
+export function formatOnTruck(load: { loadKg: number; dedicated: boolean }): string {
+  return load.dedicated ? WHOLE_TRUCK : formatKg(load.loadKg);
+}
+
+export type WholeTruckPlacement = Placement & {
+  /** The truck already carries something. Allowed, since the owner decides, but worth a second look. */
+  shared: boolean;
+};
+
+/**
+ * What giving the whole truck to a dedicated booking would mean. The booking counts as the
+ * truck's full payload, so a truck that already carries something ends up over by what is on it.
+ */
+export function assessWholeTruck(truck: TruckState): WholeTruckPlacement {
+  return { ...assessPlacement(truck, truck.capacityKg), shared: truck.usedKg > 0 };
 }
 
 /**

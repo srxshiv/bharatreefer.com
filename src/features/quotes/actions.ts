@@ -2,22 +2,16 @@
 
 import { headers } from "next/headers";
 import { after } from "next/server";
+import { findActiveClientIdByEmail } from "@/features/clients/recipients";
 import { getSiteContent } from "@/features/content/data";
 import { formatIndianMobile } from "@/lib/phone";
 import { clientIp, hashIp } from "@/lib/request";
 import { generateReference } from "@/lib/reference";
-import { planTrucks, type TruckPlan } from "@/lib/truck-plan";
+import { planTrucks } from "@/lib/truck-plan";
 import { countQuoteRequestsFrom, createQuoteRequest, findReferrer } from "./data";
-import { quoteEmailData } from "./emails";
 import { notifyNewQuoteRequest } from "./notify";
-import {
-  UNKNOWN_PROMO_CODE,
-  createQuoteRequestSchema,
-  readQuoteForm,
-  toFieldErrors,
-  type QuoteRequestInput,
-} from "./schema";
-import type { QuoteConfirmation, QuoteFormState } from "./state";
+import { UNKNOWN_PROMO_CODE, createQuoteRequestSchema, readQuoteForm, toFieldErrors } from "./schema";
+import { quoteConfirmation, type QuoteFormState } from "./state";
 
 /** Requests accepted from one IP address inside the window before we ask them to call instead. */
 const RATE_LIMIT_MAX = 5;
@@ -26,31 +20,11 @@ const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 /** Hidden field real visitors never fill in. */
 const HONEYPOT_FIELD = "website";
 
-function confirmationFor(
-  reference: string,
-  input: QuoteRequestInput,
-  plan: TruckPlan,
-): QuoteConfirmation {
-  return {
-    reference,
-    originCity: input.originCity,
-    originState: input.originState,
-    destinationCity: input.destinationCity,
-    destinationState: input.destinationState,
-    material: input.material,
-    quantityKg: input.quantityKg,
-    loadType: plan.loadType,
-    trucks: plan.trucks,
-    pickupDate: input.pickupDate ?? null,
-    contactName: input.contactName,
-    phone: input.phone,
-  };
-}
-
 export async function submitQuoteRequest(formData: FormData): Promise<QuoteFormState> {
   const { fleet, business } = await getSiteContent();
   const callUs = `Please call us on ${formatIndianMobile(business.phone)}.`;
 
+  // Never dedicated: only the team books those, from the desk.
   const parsed = createQuoteRequestSchema(fleet).safeParse(readQuoteForm(formData));
   if (!parsed.success) {
     return {
@@ -68,7 +42,7 @@ export async function submitQuoteRequest(formData: FormData): Promise<QuoteFormS
 
   // Bots that fill every field get a normal-looking confirmation and nothing is stored.
   if (formData.get(HONEYPOT_FIELD)) {
-    return { status: "success", confirmation: confirmationFor(generateReference(), input, plan) };
+    return { status: "success", confirmation: quoteConfirmation(generateReference(), input, plan) };
   }
 
   try {
@@ -83,30 +57,32 @@ export async function submitQuoteRequest(formData: FormData): Promise<QuoteFormS
     const ip = clientIp(requestHeaders);
     const ipHash = ip ? hashIp(ip) : null;
 
-    if (ipHash) {
-      const since = new Date(Date.now() - RATE_LIMIT_WINDOW_MS);
-      if ((await countQuoteRequestsFrom(ipHash, since)) >= RATE_LIMIT_MAX) {
-        return {
-          status: "error",
-          message: `We have received several requests from you in the last hour. ${callUs}`,
-        };
-      }
+    // A request sent from one of a registered client's addresses is filed under that client:
+    // it shows in their portal and its emails go to all their addresses. The visitor is told
+    // nothing about it, so the form does not reveal whose address is a client's.
+    const [recent, clientId] = await Promise.all([
+      ipHash ? countQuoteRequestsFrom(ipHash, new Date(Date.now() - RATE_LIMIT_WINDOW_MS)) : 0,
+      findActiveClientIdByEmail(input.email),
+    ]);
+    if (recent >= RATE_LIMIT_MAX) {
+      return {
+        status: "error",
+        message: `We have received several requests from you in the last hour. ${callUs}`,
+      };
     }
 
     const { id, reference } = await createQuoteRequest(input, plan, {
       ipHash,
       userAgent: requestHeaders.get("user-agent")?.slice(0, 400) ?? null,
       referrer,
+      clientId,
+      clientMatchedByEmail: clientId !== null,
     });
 
     // Emails go out once the customer already has their confirmation screen.
-    const emailData = {
-      ...quoteEmailData(reference, input, plan),
-      ...(referrer ? { promoCode: `${referrer.promoCode} (${referrer.name})` } : {}),
-    };
-    after(() => notifyNewQuoteRequest(id, emailData));
+    after(() => notifyNewQuoteRequest(id));
 
-    return { status: "success", confirmation: confirmationFor(reference, input, plan) };
+    return { status: "success", confirmation: quoteConfirmation(reference, input, plan) };
   } catch (error) {
     console.error("Failed to store quote request", error);
     return {

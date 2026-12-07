@@ -74,6 +74,12 @@ export function planTrucks(quantityKg: number, fleet: FleetConfig): TruckPlan | 
   };
 }
 
+/**
+ * What a dedicated booking stores in place of a plan. It has no weight to plan from: it takes
+ * whole trucks, and dispatch chooses them when they are allotted, so nothing is suggested.
+ */
+export const DEDICATED_PLAN: Pick<TruckPlan, "loadType" | "trucks"> = { loadType: "FULL_LOAD", trucks: [] };
+
 /** Reads a truck plan stored as JSON, dropping anything that is not a well-formed entry. */
 export function parseTruckPlan(stored: unknown): TruckAllocation[] {
   if (!Array.isArray(stored)) return [];

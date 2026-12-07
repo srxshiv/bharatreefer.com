@@ -3,6 +3,7 @@
 import { Check, X } from "lucide-react";
 import { BAND_STYLES } from "@/components/band-styles";
 import type { MaterialId } from "@/config/materials";
+import { WHOLE_TRUCK } from "@/features/fleet/capacity";
 import type { FleetLoadRequest, FleetTruck } from "@/features/fleet/types";
 import { cn } from "@/lib/cn";
 import { formatShortDateTimeInIndia } from "@/lib/dates";
@@ -23,7 +24,8 @@ const DECIDED_LABELS: Record<Exclude<FleetLoadRequest["status"], "PENDING">, { t
 /**
  * Staff asking for a load to go on a truck. Admins see every ask waiting, with what the truck
  * would carry if they approve it, and approve or decline. Staff see their own asks, can
- * withdraw one still waiting, and see how the last week's were decided.
+ * withdraw one still waiting, and see how the last week's were decided. An ask for a dedicated
+ * booking is for the whole truck: it says whether the truck is empty rather than whether it fits.
  */
 export function LoadRequests({
   requests,
@@ -73,7 +75,7 @@ export function LoadRequests({
                 </IntentLink>
                 <span className="inline-flex items-center gap-1.5 text-xs text-ink-700">
                   <span aria-hidden="true" className={cn("size-2 rounded-full", BAND_STYLES[request.material].fill)} />
-                  {formatKg(request.loadKg)} {bandLabels[request.material].toLowerCase()}
+                  {request.dedicated ? WHOLE_TRUCK : formatKg(request.loadKg)} {bandLabels[request.material].toLowerCase()}
                 </span>
                 <span className="text-xs text-ink-500">on</span>
                 <NumberPlate plate={request.plateNumber} />
@@ -82,7 +84,13 @@ export function LoadRequests({
                 {canManage ? `${request.requestedBy ?? "Someone"}, ` : "Asked "}
                 {formatShortDateTimeInIndia(new Date(request.createdAt))}
                 {canManage && truck && request.status === "PENDING" ? (
-                  over > 0 ? (
+                  request.dedicated ? (
+                    truck.usedKg > 0 ? (
+                      <span className="font-semibold text-saffron-600"> · the truck has other loads on board</span>
+                    ) : (
+                      <span> · the truck is empty</span>
+                    )
+                  ) : over > 0 ? (
                     <span className="font-semibold text-danger"> · {formatKg(over)} over its payload</span>
                   ) : (
                     <span> · fits, {formatKg(-over)} free after</span>

@@ -2,22 +2,26 @@
 
 import { useEffect, useId, useOptimistic, useRef, useState, useTransition, type DragEvent, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowRight, CircleAlert, CircleCheck, Ellipsis, Tag, Truck, UserRound } from "lucide-react";
+import { ArrowRight, Building2, CircleAlert, CircleCheck, Ellipsis, Send, Tag, Truck, UserRound } from "lucide-react";
 import { BAND_STYLES } from "@/components/band-styles";
 import type { MaterialId } from "@/config/materials";
 import type { BoardStage, InboxRow, StatusCounts, StatusValues } from "@/features/quotes/admin";
 import { moveQuoteStage } from "@/features/quotes/admin-actions";
-import { QUOTE_STATUSES, STATUS_LABELS, type QuoteStatusId } from "@/features/quotes/status";
+import { dateOrderError } from "@/features/quotes/schema";
+import { QUOTE_STATUSES, STATUS_LABELS, missingForQuoted, type QuoteStatusId } from "@/features/quotes/status";
 import { cn } from "@/lib/cn";
-import { formatIsoDayMonth, toIsoDate } from "@/lib/dates";
-import { formatInr, formatInrShort, formatKg } from "@/lib/format";
+import { formatIsoDayMonth, isIsoDate, toIsoDate } from "@/lib/dates";
+import { formatInr, formatInrShort } from "@/lib/format";
 import { IntentLink } from "../intent-link";
+import { DedicatedBadge } from "../status-badge";
 import { describeCreator, describeReferrer } from "./creator";
+import { describeShownDay, listedLoadSize, shownCompany, truckProgress } from "./request-facts";
 import { STAGE_ACCENT } from "./stage-styles";
 
 type Columns = Record<BoardStage, InboxRow[]>;
 type BoardState = { columns: Columns; counts: StatusCounts; values: StatusValues };
-type Move = { id: string; to: QuoteStatusId; quotedAmount?: number; pickupDate?: string };
+/** `deliveryDate` is "YYYY-MM-DD"; left out, the card keeps the date it has. */
+type Move = { id: string; to: QuoteStatusId; quotedAmount?: number; deliveryDate?: string };
 type Toast = { id: number; ok: boolean; text: string };
 
 const DRAG_TYPE = "application/x-bharat-request";
@@ -29,6 +33,9 @@ const NEXT: Record<BoardStage, { to: QuoteStatusId; label: string }> = {
   CONTACTED: { to: "QUOTED", label: "Send quote" },
   QUOTED: { to: "COMPLETED", label: "Delivered" },
 };
+
+/** A dedicated booking has no quote to send: from Contacted it is simply booked again. */
+const BOOK_DEDICATED = { to: "QUOTED", label: "Mark booked" } as const;
 
 function isBoardStage(status: QuoteStatusId, stages: readonly BoardStage[]): status is BoardStage {
   return (stages as readonly string[]).includes(status);
@@ -43,7 +50,7 @@ function applyMove(stages: readonly BoardStage[]) {
       ...row,
       status: move.to,
       quotedAmount: move.quotedAmount === undefined ? row.quotedAmount : move.quotedAmount,
-      pickupDate: move.pickupDate === undefined ? row.pickupDate : new Date(`${move.pickupDate}T00:00:00Z`),
+      deliveryDate: move.deliveryDate === undefined ? row.deliveryDate : new Date(`${move.deliveryDate}T00:00:00Z`),
     };
     const columns = { ...state.columns, [from]: state.columns[from].filter((item) => item.id !== move.id) };
     if (isBoardStage(move.to, stages)) {
@@ -81,6 +88,7 @@ export function PipelineBoard({
   counts,
   values,
   placedKg,
+  placedTrucks,
   bandLabels,
   now,
   listHref,
@@ -89,7 +97,10 @@ export function PipelineBoard({
   columns: Columns;
   counts: StatusCounts;
   values: StatusValues;
+  /** Kilograms on trucks, for each quoted request that has any. */
   placedKg: Record<string, number>;
+  /** Trucks allotted, for each quoted request that has any: what counts for a dedicated booking. */
+  placedTrucks: Record<string, number>;
   bandLabels: Record<MaterialId, string>;
   /** Server time, so ages match between server and browser. */
   now: number;
@@ -98,7 +109,7 @@ export function PipelineBoard({
 }) {
   const [state, addMove] = useOptimistic({ columns, counts, values }, applyMove(stages));
   const [, startTransition] = useTransition();
-  /** The card asking for the quote (price and pickup date) before it moves, and where it is going. */
+  /** The card asking for the quote (price and delivery date) before it moves, and where it is going. */
   const [askPrice, setAskPrice] = useState<{ id: string; to: QuoteStatusId } | null>(null);
   const [dropTarget, setDropTarget] = useState<BoardStage | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -110,14 +121,15 @@ export function PipelineBoard({
     return () => clearTimeout(timer);
   }, [toast]);
 
-  function move(row: InboxRow, to: QuoteStatusId, quotedAmount?: number, pickupDate?: string) {
+  function move(row: InboxRow, to: QuoteStatusId, quotedAmount?: number, deliveryDate?: string) {
     setAskPrice(null);
     startTransition(async () => {
-      addMove({ id: row.id, to, quotedAmount, pickupDate });
+      addMove({ id: row.id, to, quotedAmount, deliveryDate });
       let ok = false;
       let text: string;
       try {
-        const result = await moveQuoteStage(row.id, to, quotedAmount, pickupDate);
+        // The pickup date is not asked for on the board: left out, the saved one stays.
+        const result = await moveQuoteStage(row.id, to, quotedAmount, undefined, deliveryDate);
         ok = Boolean(result.success);
         text = result.error ?? (to === row.status ? `${row.reference} saved.` : `${row.reference} moved to ${STATUS_LABELS[to]}.`);
       } catch {
@@ -128,9 +140,12 @@ export function PipelineBoard({
     });
   }
 
-  /** Quoted means booked: it needs the price and the pickup date, asked for in the card first. */
+  /**
+   * Quoted means booked: it needs the price and a pickup or delivery date, asked for in the
+   * card first. A dedicated booking needs neither, so it is never asked and just moves.
+   */
   function request(row: InboxRow, to: QuoteStatusId) {
-    if (to === "QUOTED" && (row.quotedAmount === null || row.pickupDate === null)) setAskPrice({ id: row.id, to });
+    if (to === "QUOTED" && missingForQuoted(row).length > 0) setAskPrice({ id: row.id, to });
     else move(row, to);
   }
 
@@ -192,10 +207,11 @@ export function PipelineBoard({
                       stage={stage}
                       bandLabel={bandLabels[row.material]}
                       placedKg={placedKg[row.id] ?? 0}
+                      placedTrucks={placedTrucks[row.id] ?? 0}
                       now={now}
                       askingPrice={askPrice?.id === row.id}
                       onRequest={(to) => request(row, to)}
-                      onQuote={(amount, pickupDate) => move(row, askPrice?.id === row.id ? askPrice.to : row.status, amount, pickupDate)}
+                      onQuote={(amount, deliveryDate) => move(row, askPrice?.id === row.id ? askPrice.to : row.status, amount, deliveryDate)}
                       onCancelPrice={() => setAskPrice(null)}
                     />
                   ))
@@ -243,6 +259,7 @@ function Card({
   stage,
   bandLabel,
   placedKg,
+  placedTrucks,
   now,
   askingPrice,
   onRequest,
@@ -253,18 +270,25 @@ function Card({
   stage: BoardStage;
   bandLabel: string;
   placedKg: number;
+  placedTrucks: number;
   now: number;
   askingPrice: boolean;
   onRequest: (to: QuoteStatusId) => void;
-  onQuote: (amount: number, pickupDate: string) => void;
+  /** `deliveryDate` is left out when the form's date was left empty: the request keeps its dates. */
+  onQuote: (amount: number, deliveryDate?: string) => void;
   onCancelPrice: () => void;
 }) {
   const menuId = useId();
   const menu = useRef<HTMLDivElement>(null);
   const pending = row.status !== stage;
-  const next = NEXT[stage];
-  // A quoted request missing its price or pickup date (from before both were needed) asks in place.
-  const needsPrice = askingPrice || (stage === "QUOTED" && (row.quotedAmount === null || row.pickupDate === null) && !pending);
+  const next = row.dedicated && stage === "CONTACTED" ? BOOK_DEDICATED : NEXT[stage];
+  // A quoted request missing its price or a date (from before they were needed) asks in place.
+  // A dedicated booking misses nothing, so it never shows the price prompt.
+  const needsPrice = askingPrice || (stage === "QUOTED" && missingForQuoted(row).length > 0 && !pending);
+  const company = shownCompany(row);
+  // The band, the load's size and the delivery date (or the pickup date when only that is known).
+  const facts = [bandLabel, listedLoadSize(row), describeShownDay(row)].filter(Boolean).join(" · ");
+  const trucks = truckProgress(row, placedKg, placedTrucks);
 
   return (
     <li
@@ -292,7 +316,15 @@ function Card({
       </div>
       <p className="mt-1 truncate text-sm font-medium text-ink-950">
         {row.contactName}
-        {row.companyName ? <span className="font-normal text-ink-500"> · {row.companyName}</span> : null}
+        {company ? (
+          <span className="font-normal text-ink-500" title={row.client ? "Registered client" : undefined}>
+            {" · "}
+            {/* A registered client's own company name, marked so it stands apart from one typed on a form. */}
+            {row.client ? <Building2 aria-hidden="true" className="mr-1 inline size-3 -translate-y-px text-ice-600" /> : null}
+            {company}
+            {row.client ? <span className="sr-only">, a registered client</span> : null}
+          </span>
+        ) : null}
       </p>
       <p className="mt-0.5 truncate text-sm text-ink-700">
         {row.originCity}
@@ -301,10 +333,8 @@ function Card({
       </p>
       <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-500">
         <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", BAND_STYLES[row.material].fill)} />
-        <span className="truncate">
-          {bandLabel} · {formatKg(row.quantityKg)}
-          {row.pickupDate ? ` · pickup ${formatIsoDayMonth(toIsoDate(row.pickupDate))}` : ""}
-        </span>
+        <span className="truncate">{facts}</span>
+        {row.dedicated ? <DedicatedBadge /> : null}
       </p>
       {row.referrer ? (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">
@@ -315,6 +345,11 @@ function Card({
         <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">
           <UserRound aria-hidden="true" className="size-3 shrink-0" />
           <span className="truncate">Entered by {describeCreator(row.createdBy)}</span>
+        </p>
+      ) : row.viaPortal ? (
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">
+          <Send aria-hidden="true" className="size-3 shrink-0" />
+          <span className="truncate">Sent from the client portal</span>
         </p>
       ) : null}
 
@@ -327,18 +362,19 @@ function Card({
           href={`/desk/fleet?order=${row.id}`}
           className={cn(
             "relative z-10 mt-2 inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-semibold",
-            placedKg >= row.quantityKg ? "bg-success-soft text-success" : "bg-saffron-50 text-saffron-600 hover:bg-saffron-50/70",
+            trucks.placed ? "bg-success-soft text-success" : "bg-saffron-50 text-saffron-600 hover:bg-saffron-50/70",
           )}
         >
           <Truck aria-hidden="true" className="size-3.5" />
-          {placedKg >= row.quantityKg ? "On trucks" : placedKg > 0 ? `${formatKg(row.quantityKg - placedKg)} needs a truck` : "Needs a truck"}
+          {trucks.label}
         </Link>
       ) : null}
 
       {needsPrice ? (
         <QuoteForm
           initialAmount={row.quotedAmount}
-          initialPickup={row.pickupDate ? toIsoDate(row.pickupDate) : ""}
+          initialDelivery={row.deliveryDate ? toIsoDate(row.deliveryDate) : ""}
+          pickupDate={row.pickupDate ? toIsoDate(row.pickupDate) : null}
           label={stage === "QUOTED" ? "Save" : "Send quote"}
           onSubmit={onQuote}
           onCancel={askingPrice ? onCancelPrice : undefined}
@@ -401,32 +437,40 @@ function Card({
   );
 }
 
-/** The quote in place on a card: the price and the pickup date, both needed for Quoted. */
+/**
+ * The quote in place on a card: the price and the delivery date. Quoted needs the price and
+ * one of the two dates, so the delivery date may be left empty only when the request already
+ * has a pickup date (from the website's form, or the request's own page).
+ */
 function QuoteForm({
   initialAmount,
-  initialPickup,
+  initialDelivery,
+  pickupDate,
   label,
   onSubmit,
   onCancel,
 }: {
   initialAmount: number | null;
   /** "YYYY-MM-DD", or "". */
-  initialPickup: string;
+  initialDelivery: string;
+  /** The pickup date the request already has, "YYYY-MM-DD", or null. */
+  pickupDate: string | null;
   label: string;
-  onSubmit: (amount: number, pickupDate: string) => void;
+  onSubmit: (amount: number, deliveryDate?: string) => void;
   onCancel?: () => void;
 }) {
   const id = useId();
-  const [error, setError] = useState<"price" | "pickup" | null>(null);
+  const [error, setError] = useState<"price" | "date" | "order" | null>(null);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const amount = parseRupees(String(data.get("amount") ?? ""));
-    const pickup = String(data.get("pickupDate") ?? "");
+    const delivery = String(data.get("deliveryDate") ?? "");
     if (amount === null) return setError("price");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(pickup)) return setError("pickup");
-    onSubmit(amount, pickup);
+    if (delivery === "" ? pickupDate === null : !isIsoDate(delivery)) return setError("date");
+    if (dateOrderError(pickupDate, delivery)) return setError("order");
+    onSubmit(amount, delivery === "" ? undefined : delivery);
   }
 
   const field = (invalid: boolean) =>
@@ -434,6 +478,7 @@ function QuoteForm({
       "h-9 w-full rounded-lg border bg-surface font-mono text-sm text-ink-950 focus:ring-2 focus:ring-ice-400/50 focus:outline-none",
       invalid ? "border-danger" : "border-frost-300 focus:border-ink-900",
     );
+  const dateInvalid = error === "date" || error === "order";
 
   return (
     <form
@@ -459,29 +504,47 @@ function QuoteForm({
               defaultValue={initialAmount ?? ""}
               placeholder="48,500"
               aria-invalid={error === "price" || undefined}
+              aria-describedby={error === "price" ? `${id}-message` : undefined}
               onChange={() => setError(null)}
               className={cn(field(error === "price"), "pr-2 pl-6")}
             />
           </div>
         </div>
         <div className="min-w-0">
-          <label htmlFor={`${id}-pickup`} className="block text-xs font-medium text-ink-700">
-            Pickup
+          <label htmlFor={`${id}-delivery`} className="block truncate text-xs font-medium text-ink-700">
+            Delivery date
           </label>
           <input
-            id={`${id}-pickup`}
-            name="pickupDate"
+            id={`${id}-delivery`}
+            name="deliveryDate"
             type="date"
-            defaultValue={initialPickup}
-            aria-invalid={error === "pickup" || undefined}
+            defaultValue={initialDelivery}
+            min={pickupDate ?? undefined}
+            aria-invalid={dateInvalid || undefined}
+            aria-describedby={`${id}-message`}
             onChange={() => setError(null)}
-            className={cn(field(error === "pickup"), "mt-1 min-w-0 px-2")}
+            // Chrome keeps 24px clear before its calendar button; in half a card that hides the year.
+            className={cn(field(dateInvalid), "mt-1 min-w-0 px-2 [&::-webkit-calendar-picker-indicator]:ms-0.5")}
           />
         </div>
       </div>
       {error ? (
-        <p className="text-xs text-danger">{error === "price" ? "Enter the price in whole rupees." : "Choose the pickup date."}</p>
-      ) : null}
+        <p id={`${id}-message`} role="alert" className="text-xs text-danger">
+          {error === "price"
+            ? "Enter the price in whole rupees."
+            : error === "date"
+              ? "Choose the delivery date."
+              : `Delivery cannot be before the pickup on ${pickupDate ? formatIsoDayMonth(pickupDate) : "its date"}.`}
+        </p>
+      ) : pickupDate ? (
+        <p id={`${id}-message`} className="text-xs text-ink-500">
+          Pickup is {formatIsoDayMonth(pickupDate)}, so the delivery date can be left for later.
+        </p>
+      ) : (
+        <p id={`${id}-message`} className="sr-only">
+          Needed for Quoted.
+        </p>
+      )}
       <div className="flex items-center gap-3">
         <button type="submit" className="h-9 flex-1 rounded-lg bg-navy-900 px-3 text-xs font-semibold text-white hover:bg-navy-800">
           {label}

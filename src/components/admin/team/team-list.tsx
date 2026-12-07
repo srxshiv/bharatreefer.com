@@ -14,11 +14,9 @@ import {
 import type { TeamMember } from "@/features/team/data";
 import { ActionForm } from "../action-form";
 import { FormMessage } from "../form-parts";
-import { Sheet } from "../sheet";
+import { Sheet, SheetSection } from "../sheet";
 import { input, label, secondaryButton } from "../ui";
 import { RoleBadge, RolePicker } from "./role-picker";
-
-const sectionTitle = "font-sans text-base font-semibold text-ink-950";
 
 const smallButton =
   "inline-flex h-9 items-center justify-center rounded-lg border border-frost-300 bg-surface px-3 text-sm font-medium text-ink-900 transition-colors hover:border-ink-400";
@@ -69,17 +67,15 @@ export function TeamList({ members, currentUserId }: { members: TeamMember[]; cu
         })}
       </ul>
 
+      {/* The side panels' reference example: a caption, the name and a line under it in the
+          header, and a tinted body where each thing that can be changed is a card of its own. */}
       <Sheet
         open={managing !== null}
         onClose={() => setManagingId(null)}
-        title={
-          managing ? (
-            <div className="min-w-0">
-              <h2 className="truncate text-lg font-semibold text-ink-950">{managing.name}</h2>
-              <p className="truncate text-sm text-ink-500">{managing.email}</p>
-            </div>
-          ) : null
-        }
+        eyebrow="Team member"
+        title={managing?.name ?? ""}
+        description={managing?.email}
+        tone="tinted"
       >
         {/* Keyed so each account's forms start fresh. */}
         {managing ? <ManageMember key={managing.id} member={managing} /> : null}
@@ -91,20 +87,17 @@ export function TeamList({ members, currentUserId }: { members: TeamMember[]; cu
 function ManageMember({ member }: { member: TeamMember }) {
   const id = useId();
   return (
-    <div className="space-y-8">
-      <section>
-        <h3 className={cn(sectionTitle, "mb-4")}>Role</h3>
+    <div className="space-y-4">
+      <SheetSection title="Role">
         <ActionForm action={setTeamMemberRole.bind(null, member.id)} submitLabel="Save role">
           <RolePicker defaultValue={member.role} hideLegend />
         </ActionForm>
-      </section>
+      </SheetSection>
 
-      <section>
-        <h3 className={sectionTitle}>Promo code</h3>
-        <p className="mt-1 mb-4 text-sm text-ink-500">
-          Customers give it on the quote form, and the request counts as theirs. Requests already credited
-          stay theirs; the old code stops working.
-        </p>
+      <SheetSection
+        title="Promo code"
+        description="Customers give it on the quote form, and the request counts as theirs. Requests already credited stay theirs; the old code stops working."
+      >
         <ActionForm action={setTeamMemberPromoCode.bind(null, member.id)} submitLabel="Save code">
           <label htmlFor={`${id}-promo`} className={label}>
             Code
@@ -121,13 +114,12 @@ function ManageMember({ member }: { member: TeamMember }) {
             className={cn(input, "mt-2 w-40 font-mono uppercase")}
           />
         </ActionForm>
-      </section>
+      </SheetSection>
 
-      <section>
-        <h3 className={sectionTitle}>Set a new password</h3>
-        <p className="mt-1 mb-4 text-sm text-ink-500">
-          For when they forget theirs. They are signed out everywhere and sign in again with this one.
-        </p>
+      <SheetSection
+        title="Set a new password"
+        description="For when they forget theirs. They are signed out everywhere and sign in again with this one."
+      >
         <ActionForm
           action={resetTeamMemberPassword.bind(null, member.id)}
           submitLabel="Set password"
@@ -148,12 +140,18 @@ function ManageMember({ member }: { member: TeamMember }) {
             className={cn(input, "mt-2 font-mono")}
           />
         </ActionForm>
-      </section>
+      </SheetSection>
 
-      <section>
-        <h3 className={sectionTitle}>Access</h3>
+      <SheetSection
+        title="Access"
+        description={
+          member.disabledAt === null
+            ? "Switch the account off when someone leaves. They are signed out at once and cannot sign in. Their name stays on the requests and notes they wrote."
+            : "This account is switched off. Switched back on, they can sign in again with their last password."
+        }
+      >
         <AccessControl member={member} />
-      </section>
+      </SheetSection>
     </div>
   );
 }
@@ -177,12 +175,7 @@ function AccessControl({ member }: { member: TeamMember }) {
   }
 
   return (
-    <div className="mt-1 space-y-4">
-      <p className="text-sm text-ink-500">
-        {enabled
-          ? "Switch the account off when someone leaves. They are signed out at once and cannot sign in. Their name stays on the requests and notes they wrote."
-          : "This account is switched off. Switched back on, they can sign in again with their last password."}
-      </p>
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         {!enabled ? (
           <button type="button" disabled={pending} onClick={() => change(true)} className={secondaryButton}>

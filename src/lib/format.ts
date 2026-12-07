@@ -20,6 +20,18 @@ export function formatTrucks(trucks: TruckAllocation[]): string {
     .join(" + ");
 }
 
+/** What a dedicated booking is called when nothing was written about its load. */
+export const DEDICATED_LABEL = "Dedicated truck";
+
+/**
+ * How big a load is, in words: its weight ("12,500 kg"), or for a dedicated booking, which has
+ * no weight, what was written about it ("32 ft, 14 pallets") or "Dedicated truck".
+ */
+export function formatLoadSize(load: { quantityKg: number | null; loadDescription?: string | null }): string {
+  if (load.quantityKg !== null) return formatKg(load.quantityKg);
+  return load.loadDescription?.trim() || DEDICATED_LABEL;
+}
+
 export const LOAD_TYPE_LABELS: Record<LoadTypeId, string> = {
   FULL_LOAD: "Full load",
   PART_LOAD: "Part load",

@@ -1,8 +1,9 @@
 import { Suspense } from "react";
 import { RouteSheet } from "@/components/admin/route-sheet";
 import { QuoteView } from "@/components/admin/requests/quote-view";
-import { describeCreator } from "@/components/admin/requests/creator";
-import { StatusBadge } from "@/components/admin/status-badge";
+import { describeArrival } from "@/components/admin/requests/creator";
+import { sheetTitle } from "@/components/admin/sheet-parts";
+import { DedicatedBadge, StatusBadge } from "@/components/admin/status-badge";
 import { card } from "@/components/admin/ui";
 import { getQuoteRequest } from "@/features/quotes/admin";
 import { cn } from "@/lib/cn";
@@ -19,6 +20,7 @@ type Params = PageProps<"/desk/quotes/[id]">["params"];
 export default function QuotePanel({ params, searchParams }: PageProps<"/desk/quotes/[id]">) {
   return (
     <RouteSheet
+      eyebrow="Request"
       title={
         <Suspense fallback={<div className="h-7 w-40 animate-pulse rounded-md bg-frost-100" />}>
           <PanelTitle params={params} />
@@ -35,16 +37,16 @@ export default function QuotePanel({ params, searchParams }: PageProps<"/desk/qu
 async function PanelTitle({ params }: { params: Params }) {
   const { id } = await params;
   const quote = await getQuoteRequest(id);
-  if (!quote) return <h2 className="text-lg font-semibold text-ink-950">Request not found</h2>;
+  if (!quote) return <h2 className={sheetTitle}>Request not found</h2>;
   return (
     <div>
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="font-mono text-xl font-semibold tracking-wide text-ink-950">{quote.reference}</h2>
         <StatusBadge status={quote.status} />
+        {quote.dedicated ? <DedicatedBadge size="md" /> : null}
       </div>
       <p className="mt-0.5 text-xs text-ink-500">
-        {quote.createdBy ? `Entered by ${describeCreator(quote.createdBy)}, ` : "Received "}
-        {formatDateTimeInIndia(quote.createdAt)}
+        {describeArrival(quote)} {formatDateTimeInIndia(quote.createdAt)}
       </p>
     </div>
   );

@@ -14,12 +14,19 @@ export function startNavigationProgress() {
 /** Gives up waiting after this long, so a navigation that never completes cannot leave the bar stuck. */
 const GIVE_UP_MS = 8_000;
 
+/** Addresses under the desk that are downloads, not pages: nothing navigates, so no bar. */
+const NOT_PAGES = ["/desk/export"];
+
 /**
  * A thin bar across the top of the admin panel from the moment a link or filter is used
  * until the new page is on screen. Admin pages render complete on the server, so this is
  * the feedback in between.
+ *
+ * `area` is the part of the site whose links it follows: the desk by default, and "/client"
+ * for the client portal, which shows the same bar over its own pages. A phone number, the
+ * website or a tracking link is none of its business.
  */
-export function NavigationProgress() {
+export function NavigationProgress({ area = "/desk" }: { area?: string }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const url = `${pathname}?${searchParams.toString()}`;
@@ -40,8 +47,9 @@ export function NavigationProgress() {
       const link = (event.target as Element | null)?.closest("a");
       if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
       const target = new URL(link.href, location.href);
-      if (target.origin !== location.origin || !target.pathname.startsWith("/desk")) return;
-      if (target.pathname.startsWith("/desk/export")) return;
+      if (target.origin !== location.origin) return;
+      if (target.pathname !== area && !target.pathname.startsWith(`${area}/`)) return;
+      if (NOT_PAGES.some((path) => target.pathname.startsWith(path))) return;
       if (`${target.pathname}${target.search}` === here()) return;
       setPending(true);
     }
@@ -53,7 +61,7 @@ export function NavigationProgress() {
       document.removeEventListener("click", onClick);
       window.removeEventListener(START_EVENT, onStart);
     };
-  }, []);
+  }, [area]);
 
   useEffect(() => {
     if (!pending) return;

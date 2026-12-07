@@ -6,6 +6,7 @@ import type { FleetConfig } from "@/config/fleet";
 import type { MaterialId, TemperatureBandInfo } from "@/config/materials";
 import type { BusinessInfo } from "@/config/site";
 import { submitQuoteRequest } from "@/features/quotes/actions";
+import { syncDateOrderError } from "@/features/quotes/form-dates";
 import {
   EMPTY_QUOTE_FORM,
   QUOTE_FIELDS,
@@ -72,13 +73,16 @@ export function QuoteCard({
   function setField(field: QuoteField, value: string) {
     if (field === "promoCode") setPromoEdited(true);
     setValues((current) => ({ ...current, [field]: value }));
-    if (errors[field]) {
-      setErrors((current) => {
-        const next = { ...current };
-        delete next[field];
-        return next;
-      });
-    }
+    const isDate = field === "pickupDate" || field === "deliveryDate";
+    if (!errors[field] && !isDate) return;
+    // The two dates are judged together: delivery cannot come before pickup, and the mark
+    // for that follows the dates as they are typed, whichever one is changed.
+    const dates = { pickupDate: values.pickupDate, deliveryDate: values.deliveryDate, ...(isDate ? { [field]: value } : {}) };
+    setErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      return isDate ? syncDateOrderError(next, dates) : next;
+    });
   }
 
   /** Changing the state drops a city that was picked from the previous state's list. */

@@ -22,7 +22,7 @@ import {
   updateVehicle,
   type FleetOutcome,
 } from "./data";
-import { sendDueTruckNotices } from "./notices";
+import { notifyTripStarted, sendDueTruckNotices } from "./notices";
 import { parseTrackingUrl } from "./tracking";
 import { parseVehicleForm } from "./vehicle-input";
 
@@ -42,8 +42,9 @@ function done(outcome: FleetOutcome): FleetOutcome {
 }
 
 /**
- * A load went on a truck: if its pickup is tomorrow or sooner the customer is told which truck
- * at once, rather than at the next morning's run. After the response, so the board stays quick.
+ * A load went on a truck: if its pickup or delivery is tomorrow or sooner (or it has no dates)
+ * the customer is told which truck at once, rather than at the next morning's run. After the
+ * response, so the board stays quick.
  */
 function placed(outcome: FleetOutcome): FleetOutcome {
   if (outcome.ok) after(() => sendDueTruckNotices());
@@ -85,15 +86,18 @@ function isLoadKg(kg: unknown): kg is number {
 
 const BAD_WEIGHT: FleetOutcome = { ok: false, error: "Enter the weight to load in whole kilograms." };
 
-export async function assignLoadAction(quoteId: string, vehicleId: string, kg: number): Promise<FleetOutcome> {
+// `kg` is null for a dedicated booking, which takes the whole truck: the board sends no weight
+// and ./data reads the truck's payload itself. A weighed request sent without one is refused there.
+
+export async function assignLoadAction(quoteId: string, vehicleId: string, kg: number | null): Promise<FleetOutcome> {
   if (!isId(quoteId) || !isId(vehicleId)) return BAD_REQUEST;
-  if (!isLoadKg(kg)) return BAD_WEIGHT;
+  if (kg !== null && !isLoadKg(kg)) return BAD_WEIGHT;
   return placed(await assignLoad(quoteId, vehicleId, kg));
 }
 
-export async function requestLoadAction(quoteId: string, vehicleId: string, kg: number): Promise<FleetOutcome> {
+export async function requestLoadAction(quoteId: string, vehicleId: string, kg: number | null): Promise<FleetOutcome> {
   if (!isId(quoteId) || !isId(vehicleId)) return BAD_REQUEST;
-  if (!isLoadKg(kg)) return BAD_WEIGHT;
+  if (kg !== null && !isLoadKg(kg)) return BAD_WEIGHT;
   return done(await requestLoad(quoteId, vehicleId, kg));
 }
 
@@ -122,9 +126,26 @@ export async function moveLoadAction(assignmentId: string, toVehicleId: string):
   return placed(await moveLoad(assignmentId, toVehicleId));
 }
 
-export async function startTripAction(vehicleId: string): Promise<FleetOutcome> {
-  if (!isId(vehicleId)) return BAD_REQUEST;
-  return done(await startTrip(vehicleId));
+const BAD_LINK: FleetOutcome = { ok: false, error: "Paste the tracking link, starting with https://" };
+
+/**
+ * Starts a truck's trip. `trackingUrl` is what the Start trip box holds when it was changed: a
+ * link is saved on the truck with the start, an empty box removes the saved one, and left out
+ * the truck's link stays. Once the panel has answered, everyone with a load on board is emailed
+ * that it is on the road, with the link when the truck has a working one.
+ */
+export async function startTripAction(vehicleId: string, trackingUrl?: string): Promise<FleetOutcome> {
+  if (!isId(vehicleId) || (trackingUrl !== undefined && typeof trackingUrl !== "string")) return BAD_REQUEST;
+  let link: string | null | undefined;
+  if (trackingUrl !== undefined) {
+    link = trackingUrl.trim() === "" ? null : parseTrackingUrl(trackingUrl);
+    if (trackingUrl.trim() !== "" && !link) return BAD_LINK;
+  }
+  const outcome = await startTrip(vehicleId, link);
+  if (!outcome.ok) return outcome;
+  const { startedAt, ...started } = outcome;
+  after(() => notifyTripStarted(vehicleId, startedAt));
+  return done(started);
 }
 
 export async function endTripAction(vehicleId: string): Promise<FleetOutcome> {
@@ -140,7 +161,7 @@ export async function sendTrackingLinkAction(vehicleId: string, url: string, quo
     return BAD_REQUEST;
   }
   const link = typeof url === "string" ? parseTrackingUrl(url) : null;
-  if (!link) return { ok: false, error: "Paste the tracking link, starting with https://" };
+  if (!link) return BAD_LINK;
   return done(await sendTrackingLink(vehicleId, link, quoteIds));
 }
 
@@ -149,6 +170,6 @@ export async function setTruckTrackingLinkAction(vehicleId: string, url: string)
   if (!isId(vehicleId) || typeof url !== "string") return BAD_REQUEST;
   if (url.trim() === "") return done(await setTruckTrackingLink(vehicleId, null));
   const link = parseTrackingUrl(url);
-  if (!link) return { ok: false, error: "Paste the tracking link, starting with https://" };
+  if (!link) return BAD_LINK;
   return done(await setTruckTrackingLink(vehicleId, link));
 }

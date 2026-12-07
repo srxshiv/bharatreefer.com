@@ -5,7 +5,7 @@ import { ChevronDown, CircleAlert, Plus } from "lucide-react";
 import { BAND_STYLES } from "@/components/band-styles";
 import { MATERIAL_IDS, type MaterialId, type TemperatureBandInfo } from "@/config/materials";
 import { REGION_NAMES, citiesIn } from "@/data/india-locations";
-import type { QuoteField, QuoteFieldErrors, QuoteFormValues } from "@/features/quotes/schema";
+import { MAX_LOAD_DESCRIPTION, type QuoteField, type QuoteFieldErrors, type QuoteFormValues } from "@/features/quotes/schema";
 import { cn } from "@/lib/cn";
 import { dateInIndia } from "@/lib/dates";
 import { fieldArea, fieldInput, fieldLabel, fieldSelect } from "./ui";
@@ -29,6 +29,18 @@ export type QuoteFieldsProps = {
   bands: Record<MaterialId, TemperatureBandInfo>;
   /** Label of the name field. The panel asks for the customer's name instead of "your" name. */
   nameLabel?: string;
+  /**
+   * Which dates the form asks for. The website and the client portal ask for both (the
+   * default); the desk asks for the delivery date only.
+   */
+  dates?: "both" | "delivery";
+  /**
+   * A dedicated booking, which only the desk makes: whole trucks, so the weight gives way to a
+   * few words about the load (`loadDescription`).
+   */
+  dedicated?: boolean;
+  /** Whether the promo code is asked for. The client portal leaves it out. */
+  promoCode?: boolean;
 };
 
 /**
@@ -51,8 +63,10 @@ const FIELD_NAMES: Record<QuoteField, string> = {
   destinationState: "Unloading state",
   destinationCity: "Unloading city",
   pickupDate: "Pickup date",
+  deliveryDate: "Delivery date",
   material: "Temperature",
   quantityKg: "Weight",
+  loadDescription: "Load details",
   notes: "Notes",
   contactName: "Name",
   companyName: "Company",
@@ -66,6 +80,16 @@ function sentenceCase(message: string): string {
   return message.charAt(0).toLowerCase() + message.slice(1);
 }
 
+/**
+ * One field's problem as a sentence: "Mobile number: enter a 10-digit Indian mobile number."
+ * A message that already starts with its field's name ("Delivery date cannot be before the
+ * pickup date") is not given the name a second time.
+ */
+function describeError(field: QuoteField, message: string): string {
+  const name = FIELD_NAMES[field];
+  return message.toLowerCase().startsWith(name.toLowerCase()) ? `${message}.` : `${name}: ${sentenceCase(message)}.`;
+}
+
 function ErrorSummary({ errors }: { errors: QuoteFieldErrors }) {
   const entries = (Object.keys(errors) as QuoteField[]).filter((field) => errors[field]);
   const required = entries.filter((field) => /^(Select|Enter (the|your)|Choose)/.test(errors[field] ?? ""));
@@ -74,9 +98,9 @@ function ErrorSummary({ errors }: { errors: QuoteFieldErrors }) {
   // Missing fields are obvious from their red borders; spell out only the ones typed wrongly.
   const lines = [
     ...(required.length > 0
-      ? [required.length === 1 ? `${FIELD_NAMES[required[0]]}: ${sentenceCase(errors[required[0]] ?? "")}.` : `Fill in the ${required.length} highlighted fields.`]
+      ? [required.length === 1 ? describeError(required[0], errors[required[0]] ?? "") : `Fill in the ${required.length} highlighted fields.`]
       : []),
-    ...specific.map((field) => `${FIELD_NAMES[field]}: ${sentenceCase(errors[field] ?? "")}.`),
+    ...specific.map((field) => describeError(field, errors[field] ?? "")),
   ].slice(0, 2);
 
   return (
@@ -149,12 +173,72 @@ function Place({
   );
 }
 
+/**
+ * An optional calendar day. The label names it in full and "Optional" sits at its right, as on
+ * the notes button: three of these fields share one row of the card on a laptop, where
+ * "Delivery date (optional)" would not fit on a line, and the card's height must not change.
+ */
+function DateField({
+  field,
+  label,
+  notBefore,
+  id,
+  errors,
+  control,
+  setField,
+}: Pick<QuoteFieldsProps, "id" | "errors" | "control" | "setField"> & {
+  field: "pickupDate" | "deliveryDate";
+  label: string;
+  /** "YYYY-MM-DD": the earliest day the calendar offers, when that is later than today. */
+  notBefore?: string;
+}) {
+  return (
+    <div className="min-w-0">
+      <label
+        htmlFor={`${id}-${field}`}
+        className="flex items-baseline justify-between gap-1 text-sm font-medium whitespace-nowrap text-ink-900"
+      >
+        {/* The space is for screen readers, which read the label as "Pickup date Optional". */}
+        {label}{" "}
+        <span className="text-[0.6875rem] font-normal text-ink-400">Optional</span>
+      </label>
+      <input
+        {...control(field)}
+        type="date"
+        // Set after mount so the server-rendered HTML does not depend on today's date.
+        ref={(element) => {
+          if (!element) return;
+          const today = dateInIndia();
+          element.min = notBefore && notBefore > today ? notBefore : today;
+        }}
+        onChange={(event) => setField(field, event.target.value)}
+        // Chrome keeps 24px clear before its calendar button. Three across in the card, a
+        // field is about 150px wide and that gap would push the year out of sight.
+        className={cn(fieldInput, "date-field mt-1.5 min-w-0 font-mono lg:px-2.5 [&::-webkit-calendar-picker-indicator]:ms-0.5")}
+      />
+      <FieldError id={`${id}-${field}-error`} message={errors[field]} />
+    </div>
+  );
+}
+
 /** Every field of the quote form, laid out to fit the card on a laptop screen without scrolling. */
 export function QuoteFields(props: QuoteFieldsProps) {
-  const { id, values, errors, control, setField, bands, nameLabel = "Your name" } = props;
+  const {
+    id,
+    values,
+    errors,
+    control,
+    setField,
+    bands,
+    nameLabel = "Your name",
+    dates = "both",
+    dedicated = false,
+    promoCode = true,
+  } = props;
   const [notesOpen, setNotesOpen] = useState(false);
   const showNotes = notesOpen || values.notes !== "" || Boolean(errors.notes);
   const hasErrors = Object.values(errors).some(Boolean);
+  const bothDates = dates === "both";
 
   return (
     <div className="space-y-5 short:space-y-4">
@@ -205,49 +289,70 @@ export function QuoteFields(props: QuoteFieldsProps) {
           <FieldError id={`${id}-material-error`} message={errors.material} />
         </div>
 
-        {/* min-w-0 on both cells: iOS gives a date field a minimum width wider than half a phone. */}
-        <div className="grid grid-cols-1 gap-3 min-[22.5rem]:grid-cols-2">
-          <div className="min-w-0">
-            <label htmlFor={`${id}-quantityKg`} className={fieldLabel}>
-              Weight
-            </label>
-            <div className="relative mt-1.5">
-              <input
-                {...control("quantityKg")}
-                aria-describedby={errors.quantityKg ? `${id}-quantityKg-error` : undefined}
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="e.g. 4,000"
-                maxLength={9}
-                onChange={(event) => setField("quantityKg", event.target.value)}
-                className={cn(fieldInput, "pr-10 font-mono")}
-              />
-              <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center font-mono text-sm text-ink-400">
-                kg
-              </span>
-            </div>
-            <FieldError id={`${id}-quantityKg-error`} message={errors.quantityKg} />
+        {/*
+          The load and the dates share one row, so two dates take no more of the card's height
+          than one did: three across from 640px up, and on a phone the load on its own line
+          with the dates under it. With the delivery date alone (the desk) the row is two
+          across, as it was. min-w-0 on every cell: iOS gives a date field a minimum width
+          wider than half a phone.
+        */}
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-3",
+            bothDates
+              ? "min-[22.5rem]:grid-cols-2 sm:grid-cols-3"
+              : dedicated
+                ? "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+                : "min-[22.5rem]:grid-cols-2",
+          )}
+        >
+          <div className={cn("min-w-0", bothDates && "min-[22.5rem]:col-span-2 sm:col-span-1")}>
+            {dedicated ? (
+              <>
+                <label htmlFor={`${id}-loadDescription`} className={fieldLabel}>
+                  Load details
+                  <Optional />
+                </label>
+                <input
+                  {...control("loadDescription")}
+                  type="text"
+                  autoComplete="off"
+                  placeholder="e.g. 32 ft container, 14 pallets"
+                  maxLength={MAX_LOAD_DESCRIPTION}
+                  onChange={(event) => setField("loadDescription", event.target.value)}
+                  className={cn(fieldInput, "mt-1.5")}
+                />
+                <FieldError id={`${id}-loadDescription-error`} message={errors.loadDescription} />
+              </>
+            ) : (
+              <>
+                <label htmlFor={`${id}-quantityKg`} className={fieldLabel}>
+                  Weight
+                </label>
+                <div className="relative mt-1.5">
+                  <input
+                    {...control("quantityKg")}
+                    aria-describedby={errors.quantityKg ? `${id}-quantityKg-error` : undefined}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="e.g. 4,000"
+                    maxLength={9}
+                    onChange={(event) => setField("quantityKg", event.target.value)}
+                    className={cn(fieldInput, "pr-10 font-mono")}
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center font-mono text-sm text-ink-400">
+                    kg
+                  </span>
+                </div>
+                <FieldError id={`${id}-quantityKg-error`} message={errors.quantityKg} />
+              </>
+            )}
           </div>
-          <div className="min-w-0">
-            <label htmlFor={`${id}-pickupDate`} className={fieldLabel}>
-              Pickup
-              <Optional />
-            </label>
-            <input
-              {...control("pickupDate")}
-              type="date"
-              // Set after mount so the server-rendered HTML does not depend on today's date.
-              ref={(element) => {
-                if (element) element.min = dateInIndia();
-              }}
-              onChange={(event) => setField("pickupDate", event.target.value)}
-              className={cn(fieldInput, "date-field mt-1.5 min-w-0 font-mono")}
-            />
-            <FieldError id={`${id}-pickupDate-error`} message={errors.pickupDate} />
-          </div>
+          {bothDates ? <DateField {...props} field="pickupDate" label="Pickup date" /> : null}
+          {/* The calendar does not offer a delivery day before the pickup day already chosen. */}
+          <DateField {...props} field="deliveryDate" label="Delivery date" notBefore={bothDates ? values.pickupDate : undefined} />
         </div>
-
       </div>
 
       <div>
@@ -315,7 +420,7 @@ export function QuoteFields(props: QuoteFieldsProps) {
         </div>
 
         {/* Notes, opened when asked for, beside the promo code (below it on phones). */}
-        <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_8.5rem] sm:items-start short:mt-2">
+        <div className={cn("mt-3 grid gap-3 sm:items-start short:mt-2", promoCode && "sm:grid-cols-[minmax(0,1fr)_8.5rem]")}>
           <div className="min-w-0">
             {showNotes ? (
               <>
@@ -347,23 +452,25 @@ export function QuoteFields(props: QuoteFieldsProps) {
           </div>
 
           {/* Lines up with the notes box rather than its label once the notes are open. */}
-          <div className={cn("min-w-0", showNotes && "sm:pt-[1.625rem] short:pt-0")}>
-            <label htmlFor={`${id}-promoCode`} className="sr-only">
-              Promo code (optional)
-            </label>
-            <input
-              {...control("promoCode")}
-              type="text"
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              placeholder="Promo code"
-              maxLength={8}
-              onChange={(event) => setField("promoCode", event.target.value)}
-              className={cn(fieldInput, "font-mono uppercase placeholder:font-sans placeholder:normal-case")}
-            />
-            <FieldError id={`${id}-promoCode-error`} message={errors.promoCode} />
-          </div>
+          {promoCode ? (
+            <div className={cn("min-w-0", showNotes && "sm:pt-[1.625rem] short:pt-0")}>
+              <label htmlFor={`${id}-promoCode`} className="sr-only">
+                Promo code (optional)
+              </label>
+              <input
+                {...control("promoCode")}
+                type="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                placeholder="Promo code"
+                maxLength={8}
+                onChange={(event) => setField("promoCode", event.target.value)}
+                className={cn(fieldInput, "font-mono uppercase placeholder:font-sans placeholder:normal-case")}
+              />
+              <FieldError id={`${id}-promoCode-error`} message={errors.promoCode} />
+            </div>
+          ) : null}
         </div>
       </div>
 

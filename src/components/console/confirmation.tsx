@@ -41,7 +41,9 @@ export function Confirmation({
     { label: "To", value: `${confirmation.destinationCity}, ${confirmation.destinationState}` },
     { label: "Cargo", value: `${band.label}, ${band.range}` },
     { label: "Weight", value: formatKg(confirmation.quantityKg) },
+    // Both dates are optional: each has a row only when it was given.
     ...(confirmation.pickupDate ? [{ label: "Pickup", value: formatIsoDate(confirmation.pickupDate) }] : []),
+    ...(confirmation.deliveryDate ? [{ label: "Delivery", value: formatIsoDate(confirmation.deliveryDate) }] : []),
   ];
 
   return (

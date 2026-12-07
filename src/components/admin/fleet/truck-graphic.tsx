@@ -12,7 +12,8 @@ function percent(kg: number, of: number): string {
  * A reefer truck seen from the side. The box is see-through, so empty room shows as empty,
  * and it fills from the cab backwards with each load in its temperature's colour: frozen
  * blue, chilled cyan, ambient saffron. Past the payload the box keeps going, and the part over
- * the limit is marked red, so an overloaded truck shows how far over it is at a glance.
+ * the limit is marked red, so an overloaded truck shows how far over it is at a glance. A
+ * dedicated booking counts as the whole payload, so it fills the box.
  */
 export function TruckGraphic({
   capacityKg,
@@ -23,7 +24,7 @@ export function TruckGraphic({
   size = "sm",
 }: {
   capacityKg: number;
-  loads: Pick<FleetLoad, "assignmentId" | "loadKg" | "material" | "reference">[];
+  loads: Pick<FleetLoad, "assignmentId" | "loadKg" | "material" | "reference" | "dedicated">[];
   /** A load about to be placed, drawn hatched after the others. */
   preview?: { kg: number; material: MaterialId } | null;
   status?: TruckStatus;
@@ -61,7 +62,7 @@ export function TruckGraphic({
           {loads.map((load) => (
             <div
               key={load.assignmentId}
-              title={`${load.reference}, ${load.loadKg.toLocaleString("en-IN")} kg`}
+              title={[load.reference, load.dedicated ? "whole truck" : `${load.loadKg.toLocaleString("en-IN")} kg`].filter(Boolean).join(", ")}
               className={cn(
                 "flex h-full w-(--w) shrink-0 items-center justify-center overflow-hidden border-l border-white/80 font-mono text-[0.65rem] font-semibold text-white transition-[width] duration-500 ease-out starting:w-0",
                 BAND_STYLES[load.material].fill,

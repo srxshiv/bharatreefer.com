@@ -1,19 +1,28 @@
 import type { MaterialId } from "@/config/materials";
-import { formatInr, formatKg } from "@/lib/format";
+import { formatInr, formatLoadSize } from "@/lib/format";
 
 type Load = {
   reference: string;
   originCity: string;
   destinationCity: string;
   material: MaterialId;
-  quantityKg: number;
+  /** Null on a dedicated booking, which has no weight. */
+  quantityKg: number | null;
+  /** What a dedicated booking carries, when it was written down. */
+  loadDescription?: string | null;
+  dedicated?: boolean;
 };
 
 /** Band labels for the message text, keyed by material id. */
 export type BandLabels = Record<MaterialId, string>;
 
+/** "Ludhiana to Mumbai, 12,500 kg frozen", or for a dedicated booking "…, dedicated frozen truck, 14 pallets". */
 function describe(load: Load, labels: BandLabels): string {
-  return `${load.originCity} to ${load.destinationCity}, ${formatKg(load.quantityKg)} ${labels[load.material].toLowerCase()}`;
+  const route = `${load.originCity} to ${load.destinationCity}`;
+  const band = labels[load.material].toLowerCase();
+  if (load.quantityKg !== null) return `${route}, ${formatLoadSize(load)} ${band}`;
+  const details = load.loadDescription?.trim();
+  return `${route}, dedicated ${band} truck${details ? `, ${details}` : ""}`;
 }
 
 /** WhatsApp message a customer sends to the business after requesting a quote. */
@@ -27,7 +36,9 @@ export function dispatchWhatsappMessage(
   businessName: string,
   labels: BandLabels,
 ): string {
-  const opening = `Hello ${load.contactName}, this is ${businessName} about your quote request ${load.reference} (${describe(load, labels)}).`;
+  // A dedicated booking was never a request for a quote: it is booked from the start.
+  const about = load.dedicated ? "booking" : "quote request";
+  const opening = `Hello ${load.contactName}, this is ${businessName} about your ${about} ${load.reference} (${describe(load, labels)}).`;
   return load.quotedAmount === null
     ? opening
     : `${opening} Our quote for this load is ${formatInr(load.quotedAmount)}.`;
