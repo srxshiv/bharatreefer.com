@@ -448,9 +448,9 @@ describe("trips", () => {
     await startTrip("1");
     await startTrip("2");
 
-    expect(await endTrip("1")).toEqual({ ok: true, message: "HR 55 AR 0001 is back: 1 load delivered." });
+    expect(await endTrip("1")).toMatchObject({ ok: true, message: "HR 55 AR 0001 is back: 1 load delivered." });
     expect(booking.status).toBe("QUOTED");
-    expect(await endTrip("2")).toEqual({ ok: true, message: "HR 55 AR 0002 is back: 1 load delivered. BR-D marked Completed." });
+    expect(await endTrip("2")).toMatchObject({ ok: true, message: "HR 55 AR 0002 is back: 1 load delivered. BR-D marked Completed." });
     expect(booking.status).toBe("COMPLETED");
     expect(bodies().slice(-3)).toEqual(["Delivered by HR 55 AR 0001", "Delivered by HR 55 AR 0002", "Status changed from Quoted to Completed"]);
   });

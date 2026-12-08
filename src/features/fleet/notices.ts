@@ -6,7 +6,7 @@ import { getSiteContent } from "@/features/content/data";
 import { dateInIndia, toIsoDate } from "@/lib/dates";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
-import { tripStartedEmail, truckNoticeEmail, type NoticeTruck } from "./emails";
+import { deliveredEmail, tripStartedEmail, truckNoticeEmail, type NoticeTruck } from "./emails";
 import { formatPlate } from "./plate";
 import { isTrackingLinkFresh, isTruckNoticeDue, noticeDate } from "./tracking";
 
@@ -274,6 +274,101 @@ export async function notifyTripStarted(vehicleId: string, startedAt: Date): Pro
     };
   } catch (error) {
     console.error("[email] Could not send the on-the-road notices", error);
+    return { sent: 0, failed: 0 };
+  }
+}
+
+/**
+ * Emails each customer whose load a truck has just delivered (`endTrip`), once per request, to
+ * every address that gets its emails. The email says whether the whole request has arrived or
+ * only this truck's part. Each one is noted on the request's timeline. Runs after the panel has
+ * answered, and never throws.
+ */
+export async function notifyTripEnded(vehicleId: string, endedAt: Date): Promise<{ sent: number; failed: number }> {
+  try {
+    const [vehicle, delivered, { business }] = await Promise.all([
+      db().vehicle.findUnique({ where: { id: vehicleId }, select: { plateNumber: true, capacityKg: true } }),
+      // The loads this trip delivered: they were all stamped with the moment it ended.
+      db().truckAssignment.findMany({
+        where: { vehicleId, deliveredAt: endedAt },
+        orderBy: { createdAt: "asc" },
+        select: {
+          loadKg: true,
+          quoteRequest: {
+            select: {
+              id: true,
+              reference: true,
+              status: true,
+              contactName: true,
+              email: true,
+              clientId: true,
+              client: { select: { disabledAt: true } },
+              dedicated: true,
+              originCity: true,
+              destinationCity: true,
+            },
+          },
+        },
+      }),
+      getSiteContent(),
+    ]);
+    if (!vehicle || delivered.length === 0) return { sent: 0, failed: 0 };
+
+    const plate = formatPlate(vehicle.plateNumber);
+    const replyTo = business.alertEmail ?? business.email;
+    const loads = new Map<string, { quote: (typeof delivered)[number]["quoteRequest"]; loadKg: number }>();
+    for (const assignment of delivered) {
+      const load = loads.get(assignment.quoteRequest.id) ?? { quote: assignment.quoteRequest, loadKg: 0 };
+      load.loadKg += assignment.loadKg;
+      loads.set(assignment.quoteRequest.id, load);
+    }
+
+    const results = await Promise.all(
+      [...loads.values()].map(async ({ quote, loadKg }): Promise<"sent" | "failed" | "none"> => {
+        // Taken back to an earlier stage, lost or set aside as spam since: not worth an email.
+        if (quote.status !== "COMPLETED" && quote.status !== "QUOTED") return "none";
+        const to = await quoteRecipients(quote);
+        if (to.length === 0) return "none";
+        const outcome = await sendEmail({
+          to,
+          replyTo,
+          ...deliveredEmail(
+            {
+              reference: quote.reference,
+              contactName: quote.contactName,
+              originCity: quote.originCity,
+              destinationCity: quote.destinationCity,
+              loadKg,
+              dedicated: quote.dedicated,
+            },
+            { plate, capacityKg: vehicle.capacityKg, deliveredAt: endedAt, complete: quote.status === "COMPLETED" },
+            business,
+            portalUrlFor(quote),
+          ),
+        });
+        if (outcome.status === "skipped") return "none";
+        if (outcome.status === "failed") {
+          console.error(`[email] Delivery notice for ${quote.reference} to ${to.join(", ")} failed: ${outcome.reason}`);
+        }
+        await db().quoteActivity.create({
+          data: {
+            quoteRequestId: quote.id,
+            type: "NOTIFICATION",
+            body:
+              outcome.status === "sent"
+                ? `Delivery notice for ${plate} emailed to ${to.join(", ")}`
+                : `Delivery notice for ${plate} could not be emailed to ${to.join(", ")}`,
+          },
+        });
+        return outcome.status;
+      }),
+    );
+    return {
+      sent: results.filter((result) => result === "sent").length,
+      failed: results.filter((result) => result === "failed").length,
+    };
+  } catch (error) {
+    console.error("[email] Could not send the delivery notices", error);
     return { sent: 0, failed: 0 };
   }
 }

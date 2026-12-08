@@ -1,6 +1,6 @@
 import type { BusinessInfo } from "@/config/site";
 import { renderEmail, type EmailRow, type RenderedEmail } from "@/lib/email-layout";
-import { formatIsoDate } from "@/lib/dates";
+import { formatDateTimeInIndia, formatIsoDate } from "@/lib/dates";
 import { formatCapacity, formatKg } from "@/lib/format";
 import { formatHours } from "@/lib/hours";
 import { formatIndianMobile } from "@/lib/phone";
@@ -165,5 +165,36 @@ export function tripStartedEmail(
     ],
     ...(action ? { action } : {}),
     footer: `Questions about the delivery? Call ${formatIndianMobile(business.phone)} (${formatHours(business.hours)}) and quote your reference.`,
+  });
+}
+
+/**
+ * Tells the customer a truck has delivered their load, when its trip ends. `complete` says the
+ * whole request is now delivered; otherwise more of it is still on another truck or waiting
+ * for one, and the email says so rather than sounding final.
+ */
+export function deliveredEmail(
+  load: TrackedLoad,
+  delivery: { plate: string; capacityKg: number; deliveredAt: Date; complete: boolean },
+  business: BusinessInfo,
+  portalUrl?: string | null,
+): RenderedEmail {
+  return renderEmail({
+    brand: business.name,
+    subject: `${delivery.complete ? "Delivered" : "Part delivered"}: your load ${load.reference}, ${load.originCity} to ${load.destinationCity}`,
+    heading: delivery.complete ? "Your load has been delivered" : "Part of your load has been delivered",
+    intro: delivery.complete
+      ? `Hello ${load.contactName}, truck ${delivery.plate} has delivered your load. Thank you for shipping with ${business.name}.`
+      : `Hello ${load.contactName}, truck ${delivery.plate} has delivered its part of your load. We will let you know as the rest arrives.`,
+    rows: [
+      { label: "Reference", value: load.reference },
+      { label: "From", value: load.originCity },
+      { label: "To", value: load.destinationCity },
+      { label: "Delivered", value: formatDateTimeInIndia(delivery.deliveredAt) },
+      { label: "Truck", value: `${delivery.plate}, ${formatCapacity(delivery.capacityKg)} truck` },
+      { label: "On this truck", value: onThisTruck(load) },
+    ],
+    ...(portalUrl ? { action: { label: PORTAL_LABEL, url: portalUrl } } : {}),
+    footer: `Anything not right with the delivery? Call ${formatIndianMobile(business.phone)} (${formatHours(business.hours)}) and quote your reference.`,
   });
 }

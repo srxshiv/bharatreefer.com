@@ -296,3 +296,74 @@ describe("notifyTripStarted", () => {
     expect(await notifyTripStarted("v1", startedAt)).toEqual({ sent: 0, failed: 0 });
   });
 });
+
+describe("notifyTripEnded", () => {
+  const endedAt = new Date("2026-12-07T05:59:59Z");
+  const truck = { plateNumber: "HR55AR6518", capacityKg: 9000 };
+  const done = (extra: Record<string, unknown> = {}) => request({ status: "COMPLETED", ...extra });
+
+  it("emails each request the trip delivered once, finding exactly that trip's loads", async () => {
+    findVehicle.mockResolvedValue(truck);
+    findAssignments.mockResolvedValue([
+      { loadKg: 2500, quoteRequest: done() },
+      { loadKg: 500, quoteRequest: done() },
+      { loadKg: 9000, quoteRequest: done({ id: "q2", reference: "BR-2B8M4T", dedicated: true, clientId: null, client: null }) },
+    ]);
+    const { notifyTripEnded } = await load();
+    expect(await notifyTripEnded("v1", endedAt)).toEqual({ sent: 2, failed: 0 });
+
+    expect(findAssignments).toHaveBeenCalledWith(expect.objectContaining({ where: { vehicleId: "v1", deliveredAt: endedAt } }));
+    const [first, second] = sendEmail.mock.calls.map(([email]) => email);
+    expect(first.to).toEqual(["accounts@verma.in", "asha@verma.in"]);
+    expect(first.subject).toBe("Delivered: your load BR-7K3Q9F, Azadpur to Jaipur");
+    expect(first.text).toContain("On this truck: 3,000 kg");
+    expect(first.text).toContain("Delivered: 7 Dec 2026, 11:29 am");
+    expect(first.text).toContain("Open in your portal: https://bharatreefer.com/client/requests/q1");
+    expect(second.text).toContain("On this truck: The whole truck");
+    expect(second.text).not.toContain("Open in your portal");
+    expect(createActivity.mock.calls.map(([call]) => call.data.body)).toEqual([
+      "Delivery notice for HR 55 AR 6518 emailed to accounts@verma.in, asha@verma.in",
+      "Delivery notice for HR 55 AR 6518 emailed to accounts@verma.in, asha@verma.in",
+    ]);
+  });
+
+  it("says only part has arrived while more of the request is still to come", async () => {
+    findVehicle.mockResolvedValue(truck);
+    findAssignments.mockResolvedValue([{ loadKg: 2500, quoteRequest: request({ status: "QUOTED" }) }]);
+    const { notifyTripEnded } = await load();
+    await notifyTripEnded("v1", endedAt);
+    const [email] = sendEmail.mock.calls[0];
+    expect(email.subject).toBe("Part delivered: your load BR-7K3Q9F, Azadpur to Jaipur");
+    expect(email.text).toContain("has delivered its part of your load");
+  });
+
+  it("writes to nobody about a request taken back or lost since, or with no address", async () => {
+    findVehicle.mockResolvedValue(truck);
+    findAssignments.mockResolvedValue([
+      { loadKg: 2500, quoteRequest: request({ status: "LOST" }) },
+      { loadKg: 2500, quoteRequest: done({ id: "q3" }) },
+    ]);
+    quoteRecipients.mockResolvedValue([]);
+    const { notifyTripEnded } = await load();
+    expect(await notifyTripEnded("v1", endedAt)).toEqual({ sent: 0, failed: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(createActivity).not.toHaveBeenCalled();
+  });
+
+  it("records a failed send, leaves no trace when email is not set up, and never throws", async () => {
+    findVehicle.mockResolvedValue(truck);
+    findAssignments.mockResolvedValue([{ loadKg: 2500, quoteRequest: done() }]);
+    sendEmail.mockResolvedValue({ status: "failed", reason: "Resend responded 500" });
+    const { notifyTripEnded } = await load();
+    expect(await notifyTripEnded("v1", endedAt)).toEqual({ sent: 0, failed: 1 });
+    expect(createActivity.mock.calls[0][0].data.body).toBe("Delivery notice for HR 55 AR 6518 could not be emailed to accounts@verma.in, asha@verma.in");
+
+    createActivity.mockClear();
+    sendEmail.mockResolvedValue({ status: "skipped" });
+    expect(await notifyTripEnded("v1", endedAt)).toEqual({ sent: 0, failed: 0 });
+    expect(createActivity).not.toHaveBeenCalled();
+
+    findVehicle.mockRejectedValue(new Error("connection lost"));
+    expect(await notifyTripEnded("v1", endedAt)).toEqual({ sent: 0, failed: 0 });
+  });
+});

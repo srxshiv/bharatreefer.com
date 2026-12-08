@@ -22,7 +22,7 @@ import {
   updateVehicle,
   type FleetOutcome,
 } from "./data";
-import { notifyTripStarted, sendDueTruckNotices } from "./notices";
+import { notifyTripEnded, notifyTripStarted, sendDueTruckNotices } from "./notices";
 import { parseTrackingUrl } from "./tracking";
 import { parseVehicleForm } from "./vehicle-input";
 
@@ -148,9 +148,17 @@ export async function startTripAction(vehicleId: string, trackingUrl?: string): 
   return done(started);
 }
 
+/**
+ * Ends a truck's trip: everything on board is delivered. Once the panel has answered, everyone
+ * whose load it delivered is emailed that it has arrived.
+ */
 export async function endTripAction(vehicleId: string): Promise<FleetOutcome> {
   if (!isId(vehicleId)) return BAD_REQUEST;
-  return done(await endTrip(vehicleId));
+  const outcome = await endTrip(vehicleId);
+  if (!outcome.ok) return outcome;
+  const { endedAt, ...ended } = outcome;
+  after(() => notifyTripEnded(vehicleId, endedAt));
+  return done(ended);
 }
 
 /** More customers than any truck carries. */

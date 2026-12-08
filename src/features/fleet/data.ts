@@ -1000,9 +1000,12 @@ export async function sendTrackingLink(vehicleId: string, url: string, quoteIds:
  * A request whose whole weight has now been delivered is marked Completed. A dedicated booking
  * has no weight to add up: it is Completed when none of its trucks is still out.
  */
-export async function endTrip(vehicleId: string): Promise<FleetOutcome> {
+/** A trip that ended: when, so the delivery emails can find exactly the loads it delivered. */
+export type TripEnd = { ok: true; message: string; endedAt: Date } | { ok: false; error: string };
+
+export async function endTrip(vehicleId: string): Promise<TripEnd> {
   const admin = await requireAdmin();
-  return db().$transaction(async (tx) => {
+  return db().$transaction(async (tx): Promise<TripEnd> => {
     // The requests on board are locked before the truck, the same order as everywhere else.
     const onBoard = await tx.truckAssignment.findMany({
       where: { vehicleId, deliveredAt: null },
@@ -1052,6 +1055,7 @@ export async function endTrip(vehicleId: string): Promise<FleetOutcome> {
     return {
       ok: true,
       message: `${plate} is back: ${delivered}.${completed.length > 0 ? ` ${completed.join(", ")} marked Completed.` : ""}`,
+      endedAt: now,
     };
   });
 }

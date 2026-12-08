@@ -391,7 +391,8 @@ a random pair after the first three letters once every combination is
     the truck is on the road (see Notifications), and the panel stays open to send the link
     on WhatsApp too. **End trip** asks first, then delivers everything on board and empties
     the truck; a request whose whole weight has been delivered is marked Completed, and a
-    dedicated booking when none of its trucks is still out.
+    dedicated booking when none of its trucks is still out. Everyone whose load it delivered
+    is then emailed that it has arrived.
 - **Clients** (admins only): the companies the business delivers for. See Clients and the
   client portal below.
 - **Website**: the editable content described above.
@@ -570,6 +571,10 @@ in your portal" button when they have no other. The site sends:
   driver and their number, and the live location link as the button when the truck has a
   working one (without a link the email still goes). One email per request, noted on its
   timeline. A load told this way is not sent the truck email afterwards.
+- **Delivered** to everyone whose load a truck delivered when its trip ends: the truck and
+  the time, with the portal as the button for a client. "Delivered" when the whole request
+  has arrived, "Part delivered" while more of it is still on another truck or waiting for
+  one. One email per request, noted on its timeline.
 - **The tracking link** to the customers on a truck, whenever an admin sends it from the
   fleet page (Send tracking link), as often as needed. A link that was emailed is also
   saved on the truck, so the panel and the portal show the one the customers were sent.
